@@ -365,3 +365,44 @@ a.rt:hover b{text-decoration:underline;text-underline-offset:2px}
   .legend{display:none}
   .xform input{font-size:11px}
 }
+
+/* ---------- 手机横屏：左侧窄栏 ---------- */
+@media (orientation: landscape) and (max-height: 520px) {
+  .brand{left:306px;top:7px}
+  .brand h1{font-size:15px}
+  .brand h1 em{width:7px;height:7px;margin-right:6px}
+  .brand h1 sup{font-size:8.5px;margin-left:4px}
+  .sign{margin-left:13px;font-size:10px;max-width:34vw;max-height:26px;line-height:1.4}
+  .panel{left:8px;right:auto;top:8px;bottom:8px;width:288px;height:auto;border-radius:14px}
+  .days{padding:8px 8px 4px;gap:1px}
+  .day{border-radius:8px;padding:4px 0 3px}
+  .day .w{font-size:8.5px}
+  .day .d{font-size:9px;margin-top:1px}
+  .day .bar{margin:4px 4px 0;height:2.5px}
+  .search{margin:0 8px 6px;height:30px}
+  .search input{font-size:11px}
+  .stats{padding:0 10px 6px;font-size:10px;line-height:1.45}
+  .stats b{font-size:12px}
+  .stats-sub{font-size:9px;gap:6px;margin-top:2px}
+  .origin{padding:0 8px 6px;gap:5px}
+  .origin input,.origin select{height:29px;font-size:11px}
+  .origin select{width:88px}
+  .chips{padding:0 8px 6px}
+  .chip{padding:4px 8px;font-size:9.5px}
+  .listhead{padding:7px 10px 4px;font-size:9px}
+  .row{padding:6px 7px;gap:7px}
+  .nm{font-size:12px}
+  .pl{font-size:9.5px;margin-top:1px}
+  .score b{font-size:16px}
+  .panel-foot{display:none}
+  .wl-bar{right:8px;top:8px;bottom:auto;gap:4px}
+  .wl-btn{height:26px;padding:0 8px;font-size:10px;gap:4px}
+  .detail{left:auto;right:8px;top:8px;bottom:8px;width:330px;height:auto;border-radius:14px;padding:14px 16px 18px}
+  .dt-name{font-size:16px}
+  .dt-num{font-size:32px}
+  .legend{display:none}
+  .zj-dr{top:46px;width:300px}
+  body.detail-open .panel,
+  body.detail-open .brand,
+  body.detail-open .wl-bar{display:none}
+}

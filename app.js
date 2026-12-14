@@ -106,11 +106,14 @@
   window.__map = map;
 
   function isMobile() { return window.innerWidth <= 820; }
+  function isLandscapePhone() { return window.innerHeight <= 520 && window.innerWidth > window.innerHeight; }
   function fitPad() {
+    if (isLandscapePhone()) return { top: 14, bottom: 14, left: 306, right: 14 };
     if (isMobile()) return { top: 82, bottom: Math.round(window.innerHeight * 0.58), left: 14, right: 14 };
     return { top: 66, bottom: 40, left: 416, right: 70 };
   }
   function flyPad() {
+    if (isLandscapePhone()) return { top: 14, bottom: 14, left: 16, right: 342 };
     if (isMobile()) return { top: 70, bottom: Math.round(window.innerHeight * 0.58), left: 16, right: 16 };
     return { left: 400, right: 400 };
   }
@@ -712,6 +715,7 @@
       '<div class="chartbox" id="chartbox"><div class="chart-fail">正在取小时数据…</div></div>';
 
     detailEl.classList.add('on');
+    document.body.classList.add('detail-open');
     detailEl.scrollTop = _st;
     document.getElementById('dtClose').addEventListener('click', closeDetail);
     detailEl.querySelectorAll('.wk').forEach(function (b) {
@@ -727,6 +731,7 @@
 
   function closeDetail() {
     detailEl.classList.remove('on');
+    document.body.classList.remove('detail-open');
     if (state.sel) map.setFeatureState({ source: 'county', id: state.sel }, { sel: false });
     state.sel = null;
     var rows = listEl.querySelectorAll('.row');
