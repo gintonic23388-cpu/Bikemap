@@ -32,7 +32,8 @@ jobs:
       - name: 组装发布目录
         run: |
           mkdir -p _site
-          cp -r index.html style.css app.js assets data .nojekyll _site/
+          cp -r index.html style.css app.js assets data _site/
+          touch _site/.nojekyll
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
