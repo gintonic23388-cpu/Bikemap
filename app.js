@@ -1,0 +1,1048 @@
+(function () {
+  'use strict';
+
+  window.addEventListener('error', function (e) {
+    var el = document.getElementById('err');
+    if (el) { el.style.display = 'block'; el.textContent = 'JS 错误：' + (e.message || e.error); }
+  });
+
+  var GEO = window.RIDE_GEO, PROV = window.RIDE_PROV, COUNTRY = window.RIDE_COUNTRY, S = window.RIDE_SCORES;
+  var ROUTES = window.RIDE_ROUTES || { byCounty: {}, bonus: {} };
+  if (!GEO || !S) { document.getElementById('boot').textContent = '数据文件没有加载成功'; return; }
+
+  var META = Object.create(null);
+  var SOC_ADJ = Object.create(null);
+  // 口碑微调：±4 分，直接并入总分（空数据时不生效）
+  (function applySocial() {
+    var SOCIAL = window.RIDE_SOCIAL || { byCounty: {} };
+    for (var sid in SOCIAL.byCounty) {
+      var arr = S.data[sid]; if (!arr) continue;
+      var list = SOCIAL.byCounty[sid], sum = 0, n = 0;
+      for (var k = 0; k < list.length; k++) {
+        if (typeof list[k].score === 'number') { sum += list[k].score; n++; }
+      }
+      if (!n) continue;
+      var adj = Math.round(Math.max(-4, Math.min(4, (sum / n - 55) / 10)));
+      if (!adj) continue;
+      SOC_ADJ[sid] = adj;
+      for (var dd = 0; dd < arr.length; dd++) {
+        if (arr[dd][0] > 0) arr[dd][0] = Math.max(0, Math.min(100, arr[dd][0] + adj));
+      }
+    }
+  })();
+  GEO.features.forEach(function (f) {
+    META[f.properties.a] = f.properties;
+    var rows = S.data[f.properties.a];
+    if (rows) for (var i = 0; i < rows.length; i++) f.properties['s' + i] = rows[i][0];
+  });
+  var DAYS = S.days, SC = S.data;
+
+  var MAP_COLORS = ['#D2C3B9', '#DCBB9C', '#E4D0A2', '#7FAE8C', '#2E7D5C'];
+  var TXT_COLORS = ['#A2604F', '#A4713F', '#8A732F', '#3F7D62', '#1F6B4F'];
+  var TIP_COLORS = ['#EBB9AC', '#EDC79E', '#EFDCA9', '#A6D7BD', '#7DCFA6'];
+  var BAND_NAMES = ['不宜', '较差', '一般', '很好', '极佳'];
+  var TH = [40, 55, 68, 80];
+  var WMO = { 0: '晴', 1: '晴间多云', 2: '多云', 3: '阴', 45: '雾', 48: '雾凇', 51: '小毛雨', 53: '毛雨', 55: '大毛雨', 61: '小雨', 63: '中雨', 65: '大雨', 66: '冻雨', 67: '冻雨', 71: '小雪', 73: '中雪', 75: '大雪', 77: '雪粒', 80: '阵雨', 81: '阵雨', 82: '强阵雨', 85: '阵雪', 86: '强阵雪', 95: '雷阵雨', 96: '雷阵雨', 99: '强雷雨' };
+
+  function bandIdx(s) { var i = 0; for (var k = 0; k < TH.length; k++) if (s >= TH[k]) i = k + 1; return i; }
+  function bandColor(s) { return TXT_COLORS[bandIdx(s)]; }
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function ymd(d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+  function shortProv(n) { return String(n || '').replace(/(省|市|壮族自治区|回族自治区|维吾尔自治区|自治区|特别行政区)$/, '') || n; }
+  function hav(a1, o1, a2, o2) {
+    var R = 6371, r = Math.PI / 180;
+    var dA = (a2 - a1) * r, dO = (o2 - o1) * r;
+    var h = Math.sin(dA / 2) * Math.sin(dA / 2) + Math.cos(a1 * r) * Math.cos(a2 * r) * Math.sin(dO / 2) * Math.sin(dO / 2);
+    return 2 * R * Math.asin(Math.sqrt(h));
+  }
+
+  // ---------- 城市索引 ----------
+  var CITY = Object.create(null);
+  Object.keys(META).forEach(function (id) {
+    var m = META[id], c = CITY[m.c];
+    if (!c) { CITY[m.c] = { n: m.c, p: m.p, x: m.x, y: m.y, k: 1 }; }
+    else { c.x += m.x; c.y += m.y; c.k++; }
+  });
+
+  var state = { day: 0, origin: null, radius: 0, sel: null, filterRoute: false };
+
+  // ---------- 日期：以「今天」为起点，丢掉已经过去的天 ----------
+  var TODAY = ymd(new Date());
+  var START = 0;
+  while (START < DAYS.length - 1 && DAYS[START].date < TODAY) START++;
+  var ALL_STALE = DAYS[DAYS.length - 1].date < TODAY;
+
+  (function initDay() {
+    var h = new Date().getHours();
+    state.day = START;
+    if (h >= 17 && START + 1 < DAYS.length) state.day = START + 1;
+  })();
+
+  function dayDiff(i) {
+    var a = new Date(DAYS[i].date + 'T00:00:00');
+    var b = new Date(TODAY + 'T00:00:00');
+    return Math.round((a - b) / 864e5);
+  }
+  function dayLabel(i) {
+    var d = dayDiff(i);
+    if (d === 0) return '今天';
+    if (d === 1) return '明天';
+    if (d === 2) return '后天';
+    if (d === -1) return '昨天';
+    return DAYS[i].label;
+  }
+
+
+  function dayDate(i) { var p = DAYS[i].date.split('-'); return p[1] + '/' + p[2]; }
+
+  // ---------- 地图 ----------
+  var map = new maplibregl.Map({
+    container: 'map',
+    style: { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#E7E2D6' } }] },
+    center: [104.5, 35], zoom: 3.5, minZoom: 2.6, maxZoom: 9,
+    attributionControl: false, dragRotate: false, pitchWithRotate: false, fadeDuration: 0
+  });
+
+  window.__map = map;
+
+  function isMobile() { return window.innerWidth <= 820; }
+  function fitPad() {
+    if (isMobile()) return { top: 82, bottom: Math.round(window.innerHeight * 0.58), left: 14, right: 14 };
+    return { top: 66, bottom: 40, left: 416, right: 70 };
+  }
+  function flyPad() {
+    if (isMobile()) return { top: 70, bottom: Math.round(window.innerHeight * 0.58), left: 16, right: 16 };
+    return { left: 400, right: 400 };
+  }
+
+  // 有国家级路线的区县点位
+  function routePts() {
+    var feats = [];
+    for (var id in ROUTES.byCounty) {
+      var m = META[id];
+      if (!m) continue;
+      feats.push({ type: 'Feature', properties: { n: m.n, id: id },
+        geometry: { type: 'Point', coordinates: [m.x, m.y] } });
+    }
+    return { type: 'FeatureCollection', features: feats };
+  }
+
+  // 星标图标（canvas 现画，带白描边和投影）
+  function makeStar(d, fill, stroke) {
+    var c = document.createElement('canvas');
+    c.width = c.height = d;
+    var g = c.getContext('2d');
+    var R = d * 0.43, r = R * 0.44, cx = d / 2, cy = d / 2;
+    g.translate(cx, cy);
+    g.beginPath();
+    for (var i = 0; i < 10; i++) {
+      var a = -Math.PI / 2 + i * Math.PI / 5;
+      var rad = i % 2 ? r : R;
+      var x = Math.cos(a) * rad, y = Math.sin(a) * rad;
+      i ? g.lineTo(x, y) : g.moveTo(x, y);
+    }
+    g.closePath();
+    g.shadowColor = 'rgba(30,42,36,.32)';
+    g.shadowBlur = d * 0.12;
+    g.shadowOffsetY = d * 0.04;
+    g.fillStyle = fill;
+    g.fill();
+    g.shadowColor = 'transparent';
+    g.lineJoin = 'round';
+    g.lineWidth = d * 0.10;
+    g.strokeStyle = stroke;
+    g.stroke();
+    return { data: g.getImageData(0, 0, d, d), size: d };
+  }
+
+  function fillExpr(d) {    var k = 's' + d;
+    return ['case',
+      ['<', ['coalesce', ['get', k], -1], 0], '#DCD5C6',
+      ['step', ['coalesce', ['get', k], 0],
+        MAP_COLORS[0], 40, MAP_COLORS[1], 55, MAP_COLORS[2], 68, MAP_COLORS[3], 80, MAP_COLORS[4]]
+    ];
+  }
+
+  map.on('load', function () {
+    map.addSource('country', { type: 'geojson', data: COUNTRY });
+    map.addSource('prov', { type: 'geojson', data: PROV });
+    map.addSource('county', { type: 'geojson', data: GEO, promoteId: 'a' });
+    map.addSource('routes', { type: 'geojson', data: routePts() });
+
+    map.addLayer({
+      id: 'country-shadow', type: 'fill', source: 'country',
+      paint: { 'fill-color': 'rgba(120,108,90,.16)', 'fill-translate': [3, 5] }
+    });
+    map.addLayer({ id: 'country-fill', type: 'fill', source: 'country', paint: { 'fill-color': '#E1DACB' } });
+    map.addLayer({
+      id: 'county-fill', type: 'fill', source: 'county',
+      paint: { 'fill-color': fillExpr(state.day), 'fill-opacity': 0.98 }
+    });
+    map.addLayer({
+      id: 'county-line', type: 'line', source: 'county',
+      paint: { 'line-color': 'rgba(255,255,255,.45)', 'line-width': 0.55 }
+    });
+    map.addLayer({
+      id: 'prov-line', type: 'line', source: 'prov',
+      paint: { 'line-color': 'rgba(255,255,255,.92)', 'line-width': 1.2 }
+    });
+    map.addLayer({
+      id: 'country-line', type: 'line', source: 'country',
+      paint: { 'line-color': '#8B958C', 'line-width': 1.5 }
+    });
+    map.addSource('ring', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+    map.addLayer({
+      id: 'ring-line', type: 'line', source: 'ring',
+      paint: { 'line-color': '#2E7D5C', 'line-width': 1.3, 'line-dasharray': [2.5, 2.5], 'line-opacity': 0.55 }
+    });
+    map.addLayer({
+      id: 'county-hl', type: 'line', source: 'county',
+      paint: {
+        'line-color': '#1E2A24',
+        'line-width': ['case', ['boolean', ['feature-state', 'sel'], false], 2.6,
+          ['boolean', ['feature-state', 'hover'], false], 1.9, 0]
+      }
+    });
+
+    var star = makeStar(64, '#B08A3E', 'rgba(255,255,255,.95)');
+    map.addImage('route-star', star.data, { pixelRatio: 2 });
+    map.addLayer({
+      id: 'route-star', type: 'symbol', source: 'routes',
+      layout: {
+        'icon-image': 'route-star',
+        'icon-size': ['interpolate', ['linear'], ['zoom'], 3, 0.36, 5.5, 0.5, 7.5, 0.66, 9, 0.78],
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': true,
+        'icon-padding': 0
+      }
+    });
+
+    map.fitBounds([[73.2, 17.6], [135.4, 53.9]], { padding: fitPad(), duration: 0 });
+
+    buildLabels();
+    document.getElementById('boot').classList.add('off');
+    document.body.classList.remove('is-loading');
+    setTimeout(function () { var b = document.getElementById('boot'); if (b) b.remove(); }, 600);
+  });
+
+  // ---------- 省份标签 ----------
+  var LABELS = [];
+  var pinEl = document.getElementById('originPin');
+  var SMALL = { '北京': 1, '天津': 1, '上海': 1, '香港': 1, '澳门': 1 };
+  function buildLabels() {
+    var layer = document.getElementById('labelLayer');
+    var seen = {};
+    PROV.features.forEach(function (f) {
+      var p = f.properties, c = p.c;
+      if (!c || !c.length) return;
+      var name = shortProv(p.n);
+      if (seen[name]) return;
+      seen[name] = 1;
+      var el = document.createElement('div');
+      el.className = 'pvlabel';
+      el.textContent = name;
+      layer.appendChild(el);
+      LABELS.push({ el: el, lng: c[0], lat: c[1], small: !!SMALL[name] });
+    });
+    syncLabels();
+    map.on('move', syncLabels);
+    map.on('zoom', syncLabels);
+  }
+  function syncLabels() {
+    var z = map.getZoom();
+    var op = z > 6.4 ? 0 : (z < 3.4 ? 0.95 : 0.72);
+    for (var i = 0; i < LABELS.length; i++) {
+      var L = LABELS[i], pt = map.project([L.lng, L.lat]);
+      L.el.style.transform = 'translate(-50%,-50%) translate(' + pt.x + 'px,' + pt.y + 'px)';
+      L.el.style.opacity = (L.small && z < 4.8) ? 0 : op;
+    }
+    if (state.origin) {
+      var pt2 = map.project([state.origin.lon, state.origin.lat]);
+      pinEl.style.transform = 'translate(-50%,-50%) translate(' + pt2.x + 'px,' + pt2.y + 'px)';
+    }
+  }
+
+  // ---------- 出发点 / 半径圈 ----------
+  function ringGeo(o, km) {
+    var pts = [], R = 6371, br = km / R;
+    var la1 = o.lat * Math.PI / 180, lo1 = o.lon * Math.PI / 180;
+    for (var a = 0; a <= 360; a += 4) {
+      var th = a * Math.PI / 180;
+      var la2 = Math.asin(Math.sin(la1) * Math.cos(br) + Math.cos(la1) * Math.sin(br) * Math.cos(th));
+      var lo2 = lo1 + Math.atan2(Math.sin(th) * Math.sin(br) * Math.cos(la1), Math.cos(br) - Math.sin(la1) * Math.sin(la2));
+      pts.push([lo2 * 180 / Math.PI, la2 * 180 / Math.PI]);
+    }
+    return { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: pts } };
+  }
+  function updateRing() {
+    var src = map.getSource && map.getSource('ring');
+    if (!src) return;
+    if (!state.origin || !state.radius) {
+      src.setData({ type: 'FeatureCollection', features: [] });
+      return;
+    }
+    src.setData({ type: 'FeatureCollection', features: [ringGeo(state.origin, state.radius)] });
+  }
+  function setOrigin(o) {
+    if (!o) { pinEl.style.display = 'none'; updateRing(); return; }
+    pinEl.style.display = 'block';
+    pinEl.querySelector('b').textContent = o.name;
+    updateRing();
+    syncLabels();
+  }
+
+  // ---------- 日期条 ----------
+  var daysEl = document.getElementById('days');
+  function bestOf(d) {
+    var best = -1, who = null;
+    for (var id in SC) { var r = SC[id][d]; if (r && r[0] > best) { best = r[0]; who = id; } }
+    return { s: best, id: who };
+  }
+  function renderDays() {
+    var n = DAYS.length - START;
+    daysEl.style.gridTemplateColumns = 'repeat(' + Math.max(1, n) + ', minmax(0, 1fr))';
+    var html = '';
+    for (var i = START; i < DAYS.length; i++) {
+      var b = bestOf(i);
+      html += '<button class="day' + (i === state.day ? ' on' : '') + '" data-i="' + i + '">' +
+        '<span class="w">' + dayLabel(i) + '</span>' +
+        '<span class="d">' + dayDate(i) + '</span>' +
+        '<span class="bar" style="background:' + (b.s >= 0 ? MAP_COLORS[bandIdx(b.s)] : '#DCD5C6') + '"></span>' +
+        '</button>';
+    }
+    daysEl.innerHTML = html;
+  }
+  daysEl.addEventListener('click', function (e) {
+    var btn = e.target.closest('.day');
+    if (!btn) return;
+    state.day = +btn.dataset.i;
+    onDayChange();
+  });
+
+  function onDayChange() {
+    renderDays();
+    map.setPaintProperty('county-fill', 'fill-color', fillExpr(state.day));
+    renderStats();
+    renderList();
+    if (state.sel) renderDetail();
+  }
+
+  // ---------- 统计 ----------
+  function renderStats() {
+    var sm = S.summary[state.day] || {};
+    var good = (sm['极佳'] || 0) + (sm['很好'] || 0);
+    var best = bestOf(state.day);
+    var who = best.id ? META[best.id] : null;
+    document.getElementById('stats').innerHTML =
+      '<b>' + good + '</b> 个区县适合骑游' +
+      '<div class="stats-sub"><span>极佳 ' + (sm['极佳'] || 0) + '</span><span>很好 ' + (sm['很好'] || 0) + '</span>' +
+      (who ? '<span>最佳 ' + best.s + ' 分 · ' + shortProv(who.p) + ' ' + who.n + '</span>' : '') + '</div>' +
+      (good === 0 ? '<div class="stats-warn">这天全国都不太适合骑游，榜单只是相对最好的去处</div>' : '') +
+      (ALL_STALE ? '<div class="stats-warn">数据停留在 ' + DAYS[DAYS.length - 1].date + '，请重新抓取天气</div>' : '');
+  }
+
+  // ---------- 榜单 ----------
+  var listEl = document.getElementById('list');
+  function currentRows() {
+    var d = state.day, o = state.origin, rad = state.radius;
+    var arr = [];
+    for (var id in SC) {
+      var m = META[id]; if (!m) continue;
+      if (/0000$/.test(id)) continue; // 省级伪区县不进榜单
+      if (state.filterRoute && !ROUTES.byCounty[id]) continue;
+      var r = SC[id][d]; if (!r) continue;
+      var dist = o ? hav(o.lat, o.lon, m.y, m.x) : null;
+      if (o && rad && dist > rad) continue;
+      arr.push({ id: id, m: m, r: r, dist: dist });
+    }
+    arr.sort(function (a, b) {
+      if (b.r[0] !== a.r[0]) return b.r[0] - a.r[0];
+      return (a.dist || 0) - (b.dist || 0);
+    });
+    var out = [], seen = {}, good = 0;
+    for (var g = 0; g < arr.length; g++) if (arr[g].r[0] >= 55) good++;
+    for (var i = 0; i < arr.length; i++) {
+      var it = arr[i];
+      if (!o) { var p = it.m.p; if ((seen[p] || 0) >= 2) continue; seen[p] = (seen[p] || 0) + 1; }
+      out.push(it);
+      if (out.length >= 50) break;
+    }
+    return { all: arr.length, good: good, rows: out };
+  }
+
+  function renderList() {
+    var res = currentRows();
+    document.getElementById('listcount').textContent = '可考虑 ' + res.good + ' 个';
+    if (!res.rows.length) {
+      listEl.innerHTML = '<li class="empty">这个范围内没有合适的去处<br>试试放宽距离或换一天</li>';
+      return;
+    }
+    var html = '';
+    for (var i = 0; i < res.rows.length; i++) {
+      var it = res.rows[i], m = it.m, r = it.r;
+      var sub = shortProv(m.p);
+      if (m.c && m.c !== m.n) sub += ' · ' + m.c;
+      if (it.dist != null) sub += ' · ' + Math.round(it.dist) + ' km';
+      sub += ' · ' + Math.round(r[3]) + '° · 阵风' + r[4].toFixed(0);
+      html += '<li class="row' + (state.sel === it.id ? ' on' : '') + '" data-id="' + it.id + '">' +
+        '<span class="rank">' + (i + 1) + '</span>' +
+        '<span class="body"><span class="nm">' +
+        (ROUTES.byCounty[it.id] ? '<i class="star">★</i>' : '') + m.n +
+        '</span><span class="pl">' + sub + '</span></span>' +
+        '<span class="score" style="color:' + bandColor(r[0]) + '"><b>' + r[0] + '</b><i>' + BAND_NAMES[bandIdx(r[0])] + '</i></span>' +
+        '</li>';
+    }
+    listEl.innerHTML = html;
+    listEl.scrollTop = 0;
+  }
+
+  listEl.addEventListener('click', function (e) {
+    var row = e.target.closest('.row');
+    if (!row) return;
+    select(row.dataset.id, true);
+  });
+
+  // ---------- 位置 ----------
+  var locInput = document.getElementById('loc');
+  var cityList = document.getElementById('citylist');
+  (function fillCities() {
+    var names = Object.keys(CITY).sort(function (a, b) { return a.localeCompare(b, 'zh'); });
+    var html = '';
+    for (var i = 0; i < names.length; i++) html += '<option value="' + names[i] + '">';
+    cityList.innerHTML = html;
+  })();
+
+  function resolveCity(name) {
+    name = (name || '').trim();
+    if (!name) return null;
+    var c = CITY[name];
+    if (c) return { lat: c.y / c.k, lon: c.x / c.k, name: name };
+    for (var k in CITY) { if (k.indexOf(name) >= 0) { var q = CITY[k]; return { lat: q.y / q.k, lon: q.x / q.k, name: k }; } }
+    return null;
+  }
+  locInput.addEventListener('change', function () {
+    var o = resolveCity(locInput.value);
+    state.origin = o;
+    setOrigin(o);
+    renderList();
+  });
+  document.getElementById('radius').addEventListener('change', function (e) {
+    state.radius = +e.target.value;
+    updateRing();
+    renderList();
+  });
+  var chipRoute = document.getElementById('chipRoute');
+  if (chipRoute) chipRoute.addEventListener('click', function () {
+    state.filterRoute = !state.filterRoute;
+    chipRoute.classList.toggle('on', state.filterRoute);
+    renderList();
+  });
+
+  // ---------- 选中 ----------
+  function select(id, fly) {
+    if (state.sel && state.sel !== id) {
+      map.setFeatureState({ source: 'county', id: state.sel }, { sel: false });
+    }
+    state.sel = id;
+    map.setFeatureState({ source: 'county', id: id }, { sel: true });
+    if (fly) {
+      var m = META[id];
+      map.flyTo({ center: [m.x, m.y], zoom: Math.max(map.getZoom(), 5.4), duration: 900, padding: flyPad() });
+    }
+    renderDetail();
+    var rows = listEl.querySelectorAll('.row');
+    for (var i = 0; i < rows.length; i++) rows[i].classList.toggle('on', rows[i].dataset.id === id);
+  }
+
+  // ---------- 详情 ----------
+  var detailEl = document.getElementById('detail');
+
+  function reasonOf(r) {
+    var score = r[0], tmax = r[1], gust = r[4], prob = r[7], aqi = r[8], code = r[14], tapp = r[3];
+    var c = r[9], w = r[10], rn = r[11], a = r[12], o = r[13];
+    var bad = [];
+    if (code >= 95) bad.push('有雷阵雨');
+    else if ([71, 73, 75, 77, 85, 86].indexOf(code) >= 0) bad.push('有降雪');
+    else if ([65, 67, 82].indexOf(code) >= 0) bad.push('有明显降雨');
+    if (!bad.length && rn < 62) bad.push(prob > 60 ? '降水概率 ' + prob + '%' : '预计有 ' + r[6] + 'mm 降水');
+    if (w < 66 && bad.length < 2) bad.push(gust >= 12 ? '阵风偏大（' + gust.toFixed(0) + ' m/s）' : '风有点大');
+    if (c < 66 && bad.length < 2) {
+      if (tmax >= 30) bad.push('偏热，最高 ' + tmax + '°');
+      else if (tmax <= 5) bad.push('偏冷，最高 ' + tmax + '°');
+      else if (tapp < 14) bad.push('偏凉，体感 ' + tapp + '°');
+      else if (tapp > 26) bad.push('偏热，体感 ' + tapp + '°');
+      else bad.push('体感一般');
+    }
+    if (a < 62 && bad.length < 2) bad.push(aqi >= 0 ? '空气一般（AQI ' + aqi + '）' : '空气质量缺数据');
+    if (o < 72 && bad.length < 2) bad.push('紫外线偏强');
+    if (!bad.length) {
+      return score >= 80 ? '气温、风、降水都很合适，适合出门骑游。' : '整体条件不错，注意早晚温差即可。';
+    }
+    return bad.slice(0, 2).join('，') + '。';
+  }
+
+  function bar(label, v) {
+    var pct = Math.max(2, Math.min(100, v));
+    var col = v >= 80 ? '#2E7D5C' : v >= 60 ? '#6FA88A' : v >= 40 ? '#C6A45E' : '#C07349';
+    return '<div class="brow"><span>' + label + '</span><span class="track">' +
+      '<span class="fill" style="width:' + pct + '%;background:' + col + '"></span></span>' +
+      '<span class="v">' + Math.round(v) + '</span></div>';
+  }
+
+  function fmtDate(d) {
+    if (!d) return '';
+    var m = String(d).match(/^(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?$/);
+    if (!m) return d;
+    return m[1] + '年' + (m[2] ? (+m[2]) + '月' : '');
+  }
+
+  function routeUrl(name) {
+    return 'https://search.bilibili.com/all?keyword=' + encodeURIComponent(name);
+  }
+
+  // ---------- 想骑清单 / 补充链接（localStorage） ----------
+  var WISH_KEY = 'ride-wish-v1', LINK_KEY = 'ride-links-v1', DONE_KEY = 'ride-done-v1';
+  function loadStore(k) { try { return JSON.parse(localStorage.getItem(k)) || {}; } catch (e) { return {}; } }
+  function saveStore(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+  var WISH = loadStore(WISH_KEY), LINKS = loadStore(LINK_KEY), DONE = loadStore(DONE_KEY), OPEN = {}, ROWS = [];
+
+  function rowKey(it) { return it.kind + '|' + it.adcode + '|' + it.title; }
+  function domainOf(u) { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } }
+
+  function oneRow(it) {
+    var i = ROWS.length; ROWS.push(it);
+    var k = rowKey(it), w = !!WISH[k], links = LINKS[k] || [], open = !!OPEN[k], dn = !!DONE[k];
+    var h = '<div class="rtline">' +
+      '<a class="rt" href="' + it.url + '" target="_blank" rel="noopener">' +
+      '<span class="rt-main"><b>' + it.title + '</b><em>' + it.meta + '</em></span><i class="rt-go">↗</i></a>' +
+      '<button class="ic done' + (dn ? ' on' : '') + '" data-i="' + i + '" title="' + (dn ? '已骑过，点击取消' : '标记为已骑过') + '">✓</button>' +
+      '<button class="ic wish' + (w ? ' on' : '') + '" data-i="' + i + '" title="' + (w ? '已在想骑清单' : '加入想骑清单') + '">' + (w ? '★' : '☆') + '</button>' +
+      '<button class="ic addlink" data-i="' + i + '" title="补充链接">＋' +
+      (links.length ? '<sup>' + links.length + '</sup>' : '') + '</button>' +
+      '</div>';
+    if (open) {
+      h += '<div class="rt-extra on">';
+      for (var j = 0; j < links.length; j++) {
+        h += '<div class="xrow"><a class="xlink" href="' + links[j].url + '" target="_blank" rel="noopener">' +
+          (links[j].t || links[j].url) + '</a><span class="xdom">' + domainOf(links[j].url) + '</span>' +
+          '<button class="del" data-i="' + i + '" data-j="' + j + '" title="删除">×</button></div>';
+      }
+      h += '<form class="xform" data-i="' + i + '">' +
+        '<input class="xu" placeholder="粘贴 B站 / 小红书 / 任意链接">' +
+        '<input class="xt" placeholder="标题（可选）">' +
+        '<button type="submit">添加</button></form></div>';
+    }
+    return h;
+  }
+
+  function toggleWish(it) {
+    var k = rowKey(it);
+    if (WISH[k]) delete WISH[k];
+    else WISH[k] = { k: k, adcode: it.adcode, title: it.title, kind: it.kind, meta: it.meta, url: it.url, ts: Date.now() };
+    saveStore(WISH_KEY, WISH);
+    updateWishBtn();
+    renderDetail();
+  }
+
+  function toggleDone(it) {
+    var k = rowKey(it);
+    if (DONE[k]) delete DONE[k];
+    else DONE[k] = { k: k, adcode: it.adcode, title: it.title, kind: it.kind, meta: it.meta, url: it.url, ts: Date.now() };
+    saveStore(DONE_KEY, DONE);
+    updateWishBtn();
+    renderDetail();
+  }
+
+  var wlBtn = document.getElementById('wlBtn'), dnBtn = document.getElementById('dnBtn'),
+      wlEl = document.getElementById('wl'), wlMask = document.getElementById('wlMask'),
+      wlBody = document.getElementById('wlBody'), wlN = document.getElementById('wlN'),
+      dnN = document.getElementById('dnN'), wlSub = document.getElementById('wlSub'),
+      wlTitle = document.getElementById('wlTitle'), WROWS = [], LIST_MODE = 'wish';
+
+  function updateWishBtn() {
+    wlN.textContent = Object.keys(WISH).length;
+    dnN.textContent = Object.keys(DONE).length;
+  }
+
+  function renderModal() {
+    var src = LIST_MODE === 'done' ? DONE : WISH;
+    var arr = Object.keys(src).map(function (k) { return src[k]; }).sort(function (a, b) { return b.ts - a.ts; });
+    WROWS = arr;
+    wlTitle.textContent = LIST_MODE === 'done' ? '已骑路线' : '想骑清单';
+    wlSub.textContent = arr.length ? arr.length + ' 条' : '';
+    if (!arr.length) {
+      wlBody.innerHTML = '<div class="wl-empty">' + (LIST_MODE === 'done'
+        ? '还没有记录<br>在路线右侧点 ✓ 就能标成已骑过'
+        : '还没有收藏<br>在区县详情里点路线右侧的 ☆ 就能加进来') + '</div>';
+      return;
+    }
+    var h = '';
+    for (var i = 0; i < arr.length; i++) {
+      var it = arr[i], m = META[it.adcode] || {};
+      h += '<div class="wl-item"><div class="t">' + it.title + '</div>' +
+        '<div class="m">' + (m.n || '') + (m.c && m.c !== m.n ? ' · ' + m.c : '') + ' · ' + it.meta + '</div>' +
+        '<div class="acts"><button data-act="go" data-i="' + i + '">在地图上看</button>' +
+        '<a href="' + it.url + '" target="_blank" rel="noopener">打开 ↗</a>' +
+        '<button data-act="rm" data-i="' + i + '">' + (LIST_MODE === 'done' ? '取消打勾' : '移除') + '</button></div></div>';
+    }
+    wlBody.innerHTML = h;
+  }
+
+  function openList(mode) { LIST_MODE = mode; renderModal(); wlEl.classList.add('on'); wlMask.classList.add('on'); }
+  function closeWish() { wlEl.classList.remove('on'); wlMask.classList.remove('on'); }
+
+  wlBtn.addEventListener('click', function () { openList('wish'); });
+  dnBtn.addEventListener('click', function () { openList('done'); });
+  document.getElementById('wlClose').addEventListener('click', closeWish);
+  wlMask.addEventListener('click', closeWish);
+  wlBody.addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-act]');
+    if (!b) return;
+    var it = WROWS[+b.dataset.i];
+    if (!it) return;
+    if (b.dataset.act === 'go') { closeWish(); select(it.adcode, true); }
+    else if (b.dataset.act === 'rm') {
+      if (LIST_MODE === 'done') { delete DONE[it.k]; saveStore(DONE_KEY, DONE); }
+      else { delete WISH[it.k]; saveStore(WISH_KEY, WISH); }
+      updateWishBtn(); renderModal();
+      if (state.sel) renderDetail();
+    }
+  });
+
+  detailEl.addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-i]');
+    if (!btn) return;
+    var it = ROWS[+btn.dataset.i];
+    if (!it) return;
+    var k = rowKey(it);
+    if (btn.classList.contains('done')) toggleDone(it);
+    else if (btn.classList.contains('wish')) toggleWish(it);
+    else if (btn.classList.contains('addlink')) { OPEN[k] = !OPEN[k]; renderDetail(); }
+    else if (btn.classList.contains('del')) {
+      var j = +btn.dataset.j;
+      if (LINKS[k]) { LINKS[k].splice(j, 1); if (!LINKS[k].length) delete LINKS[k]; saveStore(LINK_KEY, LINKS); }
+      renderDetail();
+    }
+  });
+
+  detailEl.addEventListener('submit', function (e) {
+    var f = e.target.closest('.xform');
+    if (!f) return;
+    e.preventDefault();
+    var it = ROWS[+f.dataset.i];
+    if (!it) return;
+    var u = f.querySelector('.xu').value.trim();
+    if (!/^https?:\/\//i.test(u)) { f.querySelector('.xu').focus(); return; }
+    var t = f.querySelector('.xt').value.trim();
+    var k = rowKey(it);
+    (LINKS[k] = LINKS[k] || []).push({ t: t, url: u });
+    saveStore(LINK_KEY, LINKS);
+    renderDetail();
+  });
+
+  function renderDetail() {
+    var id = state.sel, m = META[id], r = SC[id][state.day];
+    if (!m || !r) return;
+    var band = bandIdx(r[0]);
+    var sub = shortProv(m.p);
+    if (m.c && m.c !== m.n) sub += ' · ' + m.c;
+
+    var wks = '';
+    for (var i = START; i < DAYS.length; i++) {
+      var rr = SC[id][i], sc = rr ? rr[0] : -1;
+      wks += '<button class="wk' + (i === state.day ? ' on' : '') + '" data-d="' + i + '">' +
+        '<span class="w">' + dayLabel(i) + '</span>' +
+        '<span class="s" style="color:' + (sc >= 0 ? bandColor(sc) : '#AAA') + '">' + (sc >= 0 ? sc : '–') + '</span></button>';
+    }
+
+    var aqi = r[8];
+    var rt = ROUTES.byCounty[id], bonus = r[15] || 0;
+    var socList = (window.RIDE_SOCIAL && window.RIDE_SOCIAL.byCounty[id]) || null;
+    var socAdj = SOC_ADJ[id] || 0;
+    ROWS = [];
+    var rtHtml = '';
+    if (rt) {
+      for (var j = 0; j < rt.length; j++) {
+        rtHtml += oneRow({
+          kind: 'route', adcode: id, title: rt[j].name,
+          meta: [fmtDate(rt[j].d), rt[j].src].filter(Boolean).join(' · '),
+          url: routeUrl(rt[j].name)
+        });
+      }
+    }
+    var socHtml = '';
+    if (socList) {
+      for (var s = 0; s < Math.min(2, socList.length); s++) {
+        var so = socList[s];
+        socHtml += oneRow({
+          kind: 'video', adcode: id, title: so.note,
+          meta: [fmtDate(so.date), (so.src || '').replace('B站 @', '')].filter(Boolean).join(' · '),
+          url: so.url || routeUrl(so.note)
+        });
+      }
+      if (socList.length > 2) socHtml += '<div class="rtm">还有 ' + (socList.length - 2) + ' 条视频</div>';
+    }
+    var addParts = [];
+    if (bonus) addParts.push('路线 +' + bonus);
+    if (socAdj) addParts.push('骑友口碑 +' + socAdj);
+    var _st = detailEl.scrollTop;
+    detailEl.innerHTML =
+      '<div class="dt-top"><div><div class="dt-name">' + m.n + '</div><div class="dt-sub">' + sub + ' · ' + dayLabel(state.day) + ' ' + dayDate(state.day) + '</div></div>' +
+      '<button class="dt-close" id="dtClose">×</button></div>' +
+      '<div class="dt-scoreline"><span class="dt-num" style="color:' + bandColor(r[0]) + '">' + r[0] + '</span>' +
+      '<span class="dt-band" style="background:' + TXT_COLORS[band] + '">' + BAND_NAMES[band] + '</span>' +
+      '<span class="dt-dayhint">' + (WMO[r[14]] || '—') + '</span></div>' +
+      '<div class="reason">' + reasonOf(r) + '</div>' +
+      (addParts.length ? '<div class="bonusline">★ 含' + addParts.join(' · ') + '（已计入总分）</div>' : '') +
+      (rt ? '<div class="sec-title">优质骑行路线</div><div class="routes">' + rtHtml + '</div>' : '') +
+      (socList ? '<div class="sec-title">骑友实拍 · ' + socList[0].src + '</div><div class="routes">' + socHtml + '</div>' : '') +
+      '<div class="sec-title">评分构成</div>' +
+      '<div class="bars">' + bar('体感', r[9]) + bar('风', r[10]) + bar('降水', r[11]) + bar('空气', r[12]) + bar('其他', r[13]) + '</div>' +
+      '<div class="sec-title">这一周</div><div class="week">' + wks + '</div>' +
+      '<div class="sec-title">关键数据</div>' +
+      '<div class="metrics">' +
+      mcell('气温', r[2] + '° ~ ' + r[1] + '°') +
+      mcell('体感', r[3] + '°') +
+      mcell('天气', WMO[r[14]] || '—') +
+      mcell('风', r[5].toFixed(0) + ' <small>/ 阵风 ' + r[4].toFixed(0) + '</small>') +
+      mcell('降水', r[6] + ' <small>mm · ' + r[7] + '%</small>') +
+      mcell('空气', aqi >= 0 ? 'AQI ' + aqi : '未知') +
+      '</div>' +
+      '<div class="sec-title">逐小时（6–21 时）</div>' +
+      '<div class="chartbox" id="chartbox"><div class="chart-fail">正在取小时数据…</div></div>';
+
+    detailEl.classList.add('on');
+    detailEl.scrollTop = _st;
+    document.getElementById('dtClose').addEventListener('click', closeDetail);
+    detailEl.querySelectorAll('.wk').forEach(function (b) {
+      b.addEventListener('click', function () {
+        state.day = +b.dataset.d;
+        onDayChange();
+      });
+    });
+    loadChart(m, state.day);
+  }
+
+  function mcell(k, v) { return '<div class="metric"><div class="k">' + k + '</div><div class="v">' + v + '</div></div>'; }
+
+  function closeDetail() {
+    detailEl.classList.remove('on');
+    if (state.sel) map.setFeatureState({ source: 'county', id: state.sel }, { sel: false });
+    state.sel = null;
+    var rows = listEl.querySelectorAll('.row');
+    for (var i = 0; i < rows.length; i++) rows[i].classList.remove('on');
+  }
+
+  // ---------- 小时曲线 ----------
+  var HCACHE = {};
+  function ensureHourly(m) {
+    if (HCACHE[m.a]) return HCACHE[m.a];
+    var url = 'https://api.open-meteo.com/v1/forecast?latitude=' + m.y + '&longitude=' + m.x +
+      '&hourly=temperature_2m,precipitation&forecast_days=8&wind_speed_unit=ms&timezone=Asia%2FShanghai';
+    HCACHE[m.a] = fetch(url).then(function (r) { return r.json(); }).then(function (j) { return j.hourly; })
+      .catch(function () { return null; });
+    return HCACHE[m.a];
+  }
+
+  function loadChart(m, day) {
+    var box = document.getElementById('chartbox');
+    ensureHourly(m).then(function (h) {
+      box = document.getElementById('chartbox');
+      if (!box) return;
+      if (!h || !h.temperature_2m) { box.innerHTML = '<div class="chart-fail">小时数据暂时取不到，稍后再试</div>'; return; }
+      box.innerHTML = chartSVG(h, day);
+    });
+  }
+
+  function chartSVG(h, day) {
+    var N = 16, START = 6;
+    var base = day * 24;
+    var temps = [], precs = [], labels = [];
+    for (var i = 0; i < N; i++) {
+      var k = base + START + i;
+      temps.push(h.temperature_2m[k]);
+      precs.push(h.precipitation[k] || 0);
+      labels.push(START + i);
+    }
+    var W = 330, H = 142, PL = 10, PR = 12, PT = 14, PB = 40;
+    var plotB = H - PB;
+    var tmin = Math.min.apply(null, temps), tmax = Math.max.apply(null, temps);
+    var lo = Math.min(tmin, 13) - 2, hi = Math.max(tmax, 25) + 2;
+    if (hi - lo < 8) { var mid = (hi + lo) / 2; lo = mid - 4; hi = mid + 4; }
+    function X(i) { return PL + i * (W - PL - PR) / (N - 1); }
+    function Y(t) { return PT + (hi - t) / (hi - lo) * (plotB - PT); }
+
+    var s = [];
+    s.push('<svg viewBox="0 0 ' + W + ' ' + H + '" xmlns="http://www.w3.org/2000/svg">');
+    s.push('<defs><linearGradient id="gT" x1="0" y1="0" x2="0" y2="1">' +
+      '<stop offset="0%" stop-color="#2E7D5C" stop-opacity=".22"/>' +
+      '<stop offset="100%" stop-color="#2E7D5C" stop-opacity="0"/></linearGradient></defs>');
+
+    // 舒适区
+    if (hi > 13 && lo < 25) {
+      var y1 = Y(Math.min(25, hi)), y2 = Y(Math.max(13, lo));
+      s.push('<rect x="' + PL + '" y="' + y1 + '" width="' + (W - PL - PR) + '" height="' + (y2 - y1) +
+        '" fill="rgba(46,125,92,.075)" rx="3"/>');
+      s.push('<text x="' + (W - PR) + '" y="' + (y1 + 11) + '" text-anchor="end" font-size="9" fill="#8B968E" opacity=".9">舒适 13–25°</text>');
+    }
+
+    // 面积
+    var area = 'M' + X(0) + ',' + plotB;
+    for (var i = 0; i < N; i++) area += ' L' + X(i) + ',' + Y(temps[i]);
+    area += ' L' + X(N - 1) + ',' + plotB + ' Z';
+    s.push('<path d="' + area + '" fill="url(#gT)"/>');
+
+    // 温度线
+    var line = '';
+    for (var i = 0; i < N; i++) line += (i ? ' L' : 'M') + X(i) + ',' + Y(temps[i]);
+    s.push('<path d="' + line + '" fill="none" stroke="#2E7D5C" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>');
+
+    // 最高点标注
+    var mi = temps.indexOf(tmax);
+    s.push('<circle cx="' + X(mi) + '" cy="' + Y(tmax) + '" r="3.2" fill="#fff" stroke="#2E7D5C" stroke-width="2"/>');
+    s.push('<text x="' + X(mi) + '" y="' + (Y(tmax) - 8) + '" text-anchor="middle" font-size="9.5" font-weight="600" fill="#2E7D5C">' + Math.round(tmax) + '°</text>');
+
+    // 降水柱
+    var pmax = Math.max(2, Math.max.apply(null, precs));
+    for (var i = 0; i < N; i++) {
+      if (precs[i] <= 0) continue;
+      var hh = Math.max(1.5, precs[i] / pmax * 22);
+      s.push('<rect x="' + (X(i) - 4.5) + '" y="' + (plotB + 26 - hh) + '" width="9" height="' + hh +
+        '" rx="1.6" fill="rgba(86,132,164,.55)"/>');
+    }
+    s.push('<line x1="' + PL + '" y1="' + (plotB + 27) + '" x2="' + (W - PR) + '" y2="' + (plotB + 27) + '" stroke="rgba(30,42,36,.12)" stroke-width="1"/>');
+
+    // 刻度
+    [0, 6, 12].forEach(function (i) {
+      s.push('<text x="' + X(i) + '" y="' + (H - 6) + '" text-anchor="' + (i === 0 ? 'start' : (i === 12 ? 'end' : 'middle')) +
+        '" font-size="9" fill="#9AA49C">' + labels[i] + '时</text>');
+    });
+    s.push('</svg>');
+    return s.join('');
+  }
+
+  // ---------- 悬停 ----------
+  var hoverId = null, tipEl = document.getElementById('tip'), raf = 0, lastEvt = null;
+  map.on('mousemove', 'county-fill', function (e) {
+    if (!e.features || !e.features.length) return;
+    var f = e.features[0];
+    var id = f.properties.a;
+    if (hoverId !== id) {
+      if (hoverId) map.setFeatureState({ source: 'county', id: hoverId }, { hover: false });
+      hoverId = id;
+      map.setFeatureState({ source: 'county', id: id }, { hover: true });
+      map.getCanvas().style.cursor = 'pointer';
+    }
+    lastEvt = e;
+    if (raf) return;
+    raf = requestAnimationFrame(function () {
+      raf = 0;
+      if (!lastEvt) return;
+      var m = META[id], r = SC[id][state.day];
+      if (!m || !r) return;
+      tipEl.innerHTML = '<b>' + m.n + '</b><span class="s" style="color:' + TIP_COLORS[bandIdx(r[0])] + '">' + r[0] + ' · ' + BAND_NAMES[bandIdx(r[0])] + '</span>';
+      tipEl.style.left = lastEvt.originalEvent.clientX + 'px';
+      tipEl.style.top = lastEvt.originalEvent.clientY + 'px';
+      tipEl.classList.add('on');
+    });
+  });
+  map.on('mouseleave', 'county-fill', function () {
+    if (hoverId) { map.setFeatureState({ source: 'county', id: hoverId }, { hover: false }); hoverId = null; }
+    tipEl.classList.remove('on');
+    map.getCanvas().style.cursor = '';
+  });
+
+  map.on('click', 'county-fill', function (e) {
+    if (!e.features || !e.features.length) return;
+    select(e.features[0].properties.a, false);
+  });
+  map.on('click', 'route-star', function (e) {
+    if (!e.features || !e.features.length) return;
+    select(e.features[0].properties.id, false);
+  });
+  // 点空白处才关闭；点在区县/路线点上时由上面的图层事件处理
+  map.on('click', function (e) {
+    var hit = map.queryRenderedFeatures(e.point, { layers: ['county-fill', 'route-star'] });
+    if (zjDr && zjDr.classList.contains('on')) closeZJ();
+    if (!hit || !hit.length) closeDetail();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    if (zjDr && zjDr.classList.contains('on')) { closeZJ(); return; }
+    if (wlEl && wlEl.classList.contains('on')) { closeWish(); return; }
+    closeDetail();
+  });
+
+  // ---------- 个性签名 ----------
+  var signEl = document.getElementById('sign'), SIGN_KEY = 'ride-sign-v1';
+  try { signEl.textContent = localStorage.getItem(SIGN_KEY) || ''; } catch (e) {}
+  signEl.addEventListener('input', function () {
+    try { localStorage.setItem(SIGN_KEY, signEl.textContent.trim()); } catch (e) {}
+  });
+  signEl.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); signEl.blur(); }
+  });
+
+  // ---------- 骑享浙里合集抽屉 ----------
+  var ZJ = [];
+  for (var zid in ROUTES.byCounty) {
+    var zrs = ROUTES.byCounty[zid];
+    for (var zi = 0; zi < zrs.length; zi++) {
+      if (zrs[zi].t === 'zj') ZJ.push({ id: zid, name: zrs[zi].name, d: zrs[zi].d });
+    }
+  }
+  ZJ.sort(function (a, b) { return a.id < b.id ? -1 : 1; });
+
+  var zjDr = document.getElementById('zjDr'), zjBody = document.getElementById('zjBody');
+
+  function renderZJ() {
+    var uniq = {};
+    for (var u = 0; u < ZJ.length; u++) uniq[ZJ[u].name.replace(/（.*?）/, '')] = 1;
+    document.getElementById('zjN').textContent = Object.keys(uniq).length;
+    var h = '';
+    for (var i = 0; i < ZJ.length; i++) {
+      var z = ZJ[i], m = META[z.id] || {};
+      var k = 'route|' + z.id + '|' + z.name;
+      h += '<div class="zj-i" data-id="' + z.id + '">' +
+        '<div><div class="n">' + z.name + '</div>' +
+        '<div class="m">' + (m.n || '') + ' · ' + shortProv(m.p) + ' · ' + (m.c || '') + ' · ' + fmtDate(z.d) + '</div></div>' +
+        '<span class="ic2">' + (DONE[k] ? '<span class="y">✓</span>' : '') +
+        (WISH[k] ? '<span class="w">★</span>' : '') + '</span></div>';
+    }
+    if (ZJ.length > Object.keys(uniq).length) {
+      h += '<div class="zj-tip">雁楠公路跨永嘉、乐清两县，按两段分别列出。</div>';
+    }
+    zjBody.innerHTML = h;
+  }
+  renderZJ();
+
+  function closeZJ() { zjDr.classList.remove('on'); }
+  function openZJ() {
+    if (zjDr.classList.contains('on')) { closeZJ(); return; }
+    renderZJ();
+    zjDr.classList.add('on');
+    closeDetail();
+  }
+
+  document.getElementById('zjBtn').addEventListener('click', openZJ);
+  document.getElementById('zjClose').addEventListener('click', closeZJ);
+  zjBody.addEventListener('click', function (e) {
+    var it = e.target.closest('.zj-i');
+    if (!it) return;
+    closeZJ();
+    select(it.dataset.id, true);
+  });
+
+  // ---------- 区县 / 景点快速搜索 ----------
+  var SEARCH = (function buildSearch() {
+    var idx = [];
+    for (var id in META) {
+      if (/0000$/.test(id)) continue;
+      var m = META[id];
+      var s = shortProv(m.p);
+      if (m.c && shortProv(m.c) !== s) s += ' · ' + m.c;
+      idx.push({ id: id, n: m.n, sub: s, via: '', text: (m.n + ' ' + m.c + ' ' + shortProv(m.p)).toLowerCase() });
+    }
+    for (var rid in ROUTES.byCounty) {
+      var m2 = META[rid]; if (!m2) continue;
+      var rs = ROUTES.byCounty[rid];
+      for (var k = 0; k < rs.length; k++) {
+        var s2 = shortProv(m2.p);
+        if (m2.c && shortProv(m2.c) !== s2) s2 += ' · ' + m2.c;
+        idx.push({ id: rid, n: m2.n, sub: s2, via: rs[k].name, text: (rs[k].name + ' ' + m2.n).toLowerCase() });
+      }
+    }
+    return idx;
+  })();
+
+  function searchQ(q) {
+    q = q.trim().toLowerCase();
+    if (!q) return [];
+    var out = [];
+    for (var i = 0; i < SEARCH.length; i++) {
+      var it = SEARCH[i];
+      var name = it.n.toLowerCase(), rank = -1;
+      if (name === q) rank = 0;
+      else if (name.indexOf(q) === 0) rank = 1;
+      else if (name.indexOf(q) >= 0) rank = 2;
+      else if (it.text.indexOf(q) >= 0) rank = 3;
+      if (rank < 0) continue;
+      var row = SC[it.id] && SC[it.id][state.day];
+      out.push({ it: it, rank: rank, score: row ? row[0] : -1 });
+    }
+    out.sort(function (a, b) { return a.rank - b.rank || b.score - a.score; });
+    var seen = {}, res = [];
+    for (var j = 0; j < out.length && res.length < 8; j++) {
+      if (seen[out[j].it.id]) continue;
+      seen[out[j].it.id] = 1;
+      res.push(out[j]);
+    }
+    return res;
+  }
+
+  var qEl = document.getElementById('q'), sugEl = document.getElementById('sug');
+  var qList = [], actIdx = 0;
+
+  function renderSug(list, q) {
+    if (!q) { sugEl.className = 'sug'; sugEl.innerHTML = ''; return; }
+    if (!list.length) {
+      sugEl.className = 'sug on';
+      sugEl.innerHTML = '<div class="sug-empty">没找到「' + q + '」，试试区县名或景点名</div>';
+      return;
+    }
+    var html = '';
+    for (var i = 0; i < list.length; i++) {
+      var it = list[i].it, sc = list[i].score;
+      html += '<div class="sitem' + (i === actIdx ? ' act' : '') + '" data-id="' + it.id + '">' +
+        (sc >= 0 ? '<span class="dot" style="background:' + MAP_COLORS[bandIdx(sc)] + '"></span>' : '') +
+        '<span class="sn">' + it.n + '</span>' +
+        (it.via ? '<span class="via">' + it.via + '</span>' : '') +
+        '<span class="sc">' + it.sub + (sc >= 0 ? ' · ' + sc : '') + '</span></div>';
+    }
+    sugEl.className = 'sug on';
+    sugEl.innerHTML = html;
+  }
+
+  function pick(it) {
+    qEl.value = it.n;
+    sugEl.className = 'sug';
+    qEl.blur();
+    select(it.id, true);
+  }
+
+  qEl.addEventListener('input', function () {
+    actIdx = 0;
+    qList = searchQ(qEl.value);
+    renderSug(qList, qEl.value);
+  });
+  qEl.addEventListener('focus', function () {
+    if (qEl.value.trim()) { qList = searchQ(qEl.value); actIdx = 0; renderSug(qList, qEl.value); }
+  });
+  qEl.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { sugEl.className = 'sug'; qEl.blur(); e.stopPropagation(); return; }
+    if (!qList.length) return;
+    if (e.key === 'ArrowDown') { actIdx = (actIdx + 1) % qList.length; renderSug(qList, qEl.value); e.preventDefault(); }
+    else if (e.key === 'ArrowUp') { actIdx = (actIdx - 1 + qList.length) % qList.length; renderSug(qList, qEl.value); e.preventDefault(); }
+    else if (e.key === 'Enter') { pick(qList[actIdx].it); e.preventDefault(); }
+  });
+  sugEl.addEventListener('mousedown', function (e) { e.preventDefault(); });
+  sugEl.addEventListener('click', function (e) {
+    var row = e.target.closest('.sitem');
+    if (!row) return;
+    for (var i = 0; i < qList.length; i++) {
+      if (qList[i].it.id === row.dataset.id) { pick(qList[i].it); break; }
+    }
+  });
+  document.addEventListener('click', function (e) {
+    if (!e.target.closest('.search')) sugEl.className = 'sug';
+  });
+
+  // ---------- 启动 ----------
+  window.__select = select;
+  updateWishBtn();
+  var gt = document.getElementById('genTime'); if (gt) gt.textContent = S.generated;
+  window.__closeDetail = closeDetail;
+  renderDays();
+  renderStats();
+  renderList();
+})();
