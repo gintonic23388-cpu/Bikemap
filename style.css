@@ -457,3 +457,6 @@ body.bd-on #map{pointer-events:none}
   .bd-cap{font-size:19px;padding:12px 16px;bottom:44px}
   .bd-tag{font-size:9px;left:14px;bottom:10px}
 }
+
+/* 播报模式：隐藏底部报幕（?broadcast=1&nocap=1 或按 C） */
+body.bd-on.bd-nocap .bd-cap{display:none !important}

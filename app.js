@@ -1081,7 +1081,7 @@
   });
 
   // ---------- 播报模式（?broadcast=1） ----------
-  var BD = { on: /[?&]broadcast=1/.test(location.search), scenes: [], i: 0, timer: null, run: true };
+  var BD = { on: /[?&]broadcast=(1|manual)/.test(location.search), manual: /[?&]broadcast=manual/.test(location.search), noCap: /[?&]nocap=1/.test(location.search), scenes: [], i: 0, timer: null, run: true };
 
   function bdScan(day) {
     var cntProv = {}, good = 0, great = 0, bad = 0, rows = [];
@@ -1120,7 +1120,7 @@
     var d0 = START, d1 = Math.min(START + 1, DAYS.length - 1);
     var A = bdScan(d0), B = bdScan(d1), out = [];
     var ds = DAYS[d0].date.split('-');
-    var BDPAD = { top: 70, bottom: 210, left: 70, right: 70 };
+    var BDPAD = { top: 70, bottom: BD.noCap ? 70 : 210, left: 70, right: 70 };
 
     out.push({
       cap: '今天是 ' + ds[1] + ' 月 ' + ds[2] + ' 日，' + DAYS[d0].label + '。全国 2800 多个区县里，有 <b>' + A.good + '</b> 个适合骑游，其中极佳 ' + A.great + ' 个',
@@ -1194,13 +1194,27 @@
     sc.run();
     clearTimeout(BD.timer);
     BD.timer = setTimeout(function () {
-      if (!BD.run) return;
+      if (!BD.run || BD.manual) return;
       if (BD.i + 1 < BD.scenes.length) { BD.i++; bdShow(); }
     }, sc.dur);
   }
 
+  function bdTagText() {
+    return '指数由赤墀路书基于 Open-Meteo 公开预报计算，仅供参考 · ' +
+      (BD.manual ? '→ / N 下一幕 · ' : '空格暂停 · ') +
+      (BD.noCap ? 'C 显示报幕' : 'C 隐藏报幕') + ' · R 重播 · Esc 退出';
+  }
+
+  function bdSetNoCap(on) {
+    BD.noCap = !!on;
+    document.body.classList.toggle('bd-nocap', BD.noCap);
+    var tagEl = document.querySelector('.bd-tag');
+    if (tagEl) tagEl.textContent = bdTagText();
+  }
+
   function bdStart() {
     document.body.classList.add('bd-on');
+    bdSetNoCap(BD.noCap);
     var ds = DAYS[START].date.split('-');
     document.getElementById('bdDate').textContent = ds[1] + '月' + ds[2] + '日 ' + DAYS[START].label;
     BD.scenes = bdBuild();
@@ -1215,6 +1229,10 @@
         if (BD.run) bdShow(); else clearTimeout(BD.timer);
       } else if (e.key === 'r' || e.key === 'R') {
         clearTimeout(BD.timer); BD.i = 0; BD.run = true; bdShow();
+      } else if (e.key === 'ArrowRight' || e.key === 'n' || e.key === 'N') {
+        if (BD.manual && BD.i + 1 < BD.scenes.length) { BD.i++; BD.run = true; bdShow(); }
+      } else if (e.key === 'c' || e.key === 'C') {
+        bdSetNoCap(!BD.noCap);
       } else if (e.key === 'Escape') {
         BD.on = false; BD.run = false; clearTimeout(BD.timer);
         document.body.classList.remove('bd-on');
