@@ -18,7 +18,7 @@ on:
     branches: [main]
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -63,6 +63,19 @@ jobs:
       - name: 重算骑行分数
         if: steps.need.outputs.skip == 'false'
         run: python build/make_scores.py
+
+      - name: 累计满分次数
+        if: steps.need.outputs.skip == 'false'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/ride-count.js
+          if git diff --cached --quiet; then
+            echo "满分次数没有变化"
+          else
+            git commit -m "chore: 累计满分次数 [skip ci]"
+            git push
+          fi
 
       - name: 组装发布目录
         run: |
