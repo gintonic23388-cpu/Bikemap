@@ -4,6 +4,16 @@ on:
   schedule:
     - cron: '30 19 * * *'
   workflow_dispatch:
+    inputs:
+      scope:
+        description: '更新范围'
+        type: choice
+        required: false
+        default: auto
+        options:
+          - auto
+          - site-only
+          - weather
   push:
     branches: [main]
 
@@ -25,17 +35,41 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+
+      - name: 判断要不要抓天气
+        id: need
+        run: |
+          TODAY=$(TZ=Asia/Shanghai date +%F)
+          FIRST=$(grep -o '"date":"[0-9-]*"' data/ride-scores.js | head -1 | sed 's/.*:"//;s/"//')
+          MODE="${{ inputs.scope }}"
+          echo "数据第一天=$FIRST 今天=$TODAY 模式=$MODE"
+          if [ "$MODE" = "site-only" ]; then
+            echo "skip=true" >> $GITHUB_OUTPUT
+          elif [ "$MODE" = "weather" ]; then
+            echo "skip=false" >> $GITHUB_OUTPUT
+          elif [ "$FIRST" = "$TODAY" ]; then
+            echo "数据已是今天的，跳过抓取"
+            echo "skip=true" >> $GITHUB_OUTPUT
+          else
+            echo "skip=false" >> $GITHUB_OUTPUT
+          fi
+
       - name: 抓取全国天气
+        if: steps.need.outputs.skip == 'false'
         run: python build/fetch_weather.py
       - name: 生成路线匹配
+        if: steps.need.outputs.skip == 'false'
         run: python build/make_routes.py
       - name: 重算骑行分数
+        if: steps.need.outputs.skip == 'false'
         run: python build/make_scores.py
+
       - name: 组装发布目录
         run: |
           mkdir -p _site
           cp -r index.html style.css app.js assets data _site/
           touch _site/.nojekyll
+
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
