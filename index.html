@@ -55,11 +55,13 @@
   <span class="item none"><i class="starico">★</i>优质路线</span>
 </div>
 
-<div class="wl-bar">
-  <button class="wl-btn" id="wlBtn"><span class="st">☆</span> 想骑 <b id="wlN">0</b></button>
-  <button class="wl-btn" id="dnBtn"><span class="st ck">✓</span> 骑过 <b id="dnN">0</b></button>
-  <button class="wl-btn" id="zjBtn"><span class="st zj">🚩</span> 浙里 <b id="zjN">11</b></button>
+<div class="rail" id="rail">
+  <button class="dotbtn" id="wlBtn" title="想骑清单"><span>☆</span><b id="wlN">0</b></button>
+  <button class="dotbtn" id="dnBtn" title="已骑路线"><span>✓</span><b id="dnN">0</b></button>
+  <button class="dotbtn" id="zjBtn" title="骑享浙里"><span>🚩</span><b id="zjN">11</b></button>
+  <button class="dotbtn" id="rkBtn" title="满分榜（100 分次数）"><span>🏆</span><b id="rkN">0</b></button>
 </div>
+<aside class="rankp" id="rank"></aside>
 <aside class="zj-dr" id="zjDr">
   <div class="zj-h"><b>骑享浙里 · 骑行友好路</b><span>2026年5月 · 首批 11 条</span><button id="zjClose">×</button></div>
   <div class="zj-b" id="zjBody"></div>
@@ -87,6 +89,7 @@
 <script src="data/ride-social.js"></script>
 <script src="data/ride-routes.js"></script>
 <script src="data/ride-scores.js"></script>
+<script src="data/ride-count.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
