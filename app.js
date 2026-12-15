@@ -223,6 +223,7 @@
     map.fitBounds([[73.2, 17.6], [135.4, 53.9]], { padding: fitPad(), duration: 0 });
 
     buildLabels();
+    if (BD.on) setTimeout(bdStart, 900);
     document.getElementById('boot').classList.add('off');
     document.body.classList.remove('is-loading');
     setTimeout(function () { var b = document.getElementById('boot'); if (b) b.remove(); }, 600);
@@ -1045,6 +1046,149 @@
   document.addEventListener('click', function (e) {
     if (!e.target.closest('.search')) sugEl.className = 'sug';
   });
+
+  // ---------- 播报模式（?broadcast=1） ----------
+  var BD = { on: /[?&]broadcast=1/.test(location.search), scenes: [], i: 0, timer: null, run: true };
+
+  function bdScan(day) {
+    var cntProv = {}, good = 0, great = 0, bad = 0, rows = [];
+    for (var id in SC) {
+      if (/0000$/.test(id)) continue;
+      var m = META[id]; if (!m) continue;
+      var r = SC[id][day]; if (!r) continue;
+      var s = r[0];
+      rows.push({ id: id, m: m, r: r });
+      if (s >= 80) great++;
+      if (s >= 68) { good++; var p = shortProv(m.p); cntProv[p] = (cntProv[p] || 0) + 1; }
+      if (s < 40) bad++;
+    }
+    rows.sort(function (a, b) { return b.r[0] - a.r[0]; });
+    var prov = Object.keys(cntProv).map(function (p) { return { p: p, n: cntProv[p] }; })
+      .sort(function (a, b) { return b.n - a.n; });
+    return { rows: rows, good: good, great: great, bad: bad, prov: prov };
+  }
+
+  function bdBounds(rows, n) {
+    var a = rows.slice(0, n || 6), minx = 1e9, maxx = -1e9, miny = 1e9, maxy = -1e9;
+    a.forEach(function (o) {
+      minx = Math.min(minx, o.m.x); maxx = Math.max(maxx, o.m.x);
+      miny = Math.min(miny, o.m.y); maxy = Math.max(maxy, o.m.y);
+    });
+    return [[minx - 0.8, miny - 0.6], [maxx + 0.8, maxy + 0.6]];
+  }
+
+  function bdSelect(id) {
+    if (state.sel) map.setFeatureState({ source: 'county', id: state.sel }, { sel: false });
+    state.sel = id || null;
+    if (id) map.setFeatureState({ source: 'county', id: id }, { sel: true });
+  }
+
+  function bdBuild() {
+    var d0 = START, d1 = Math.min(START + 1, DAYS.length - 1);
+    var A = bdScan(d0), B = bdScan(d1), out = [];
+    var ds = DAYS[d0].date.split('-');
+    var BDPAD = { top: 70, bottom: 210, left: 70, right: 70 };
+
+    out.push({
+      cap: '今天是 ' + ds[1] + ' 月 ' + ds[2] + ' 日，' + DAYS[d0].label + '。全国 2800 多个区县里，有 <b>' + A.good + '</b> 个适合骑游，其中极佳 ' + A.great + ' 个',
+      dur: 7500,
+      run: function () {
+        state.day = d0; onDayChange();
+        map.fitBounds([[73.2, 17.6], [135.4, 53.9]], { padding: BDPAD, duration: 1800 });
+      }
+    });
+
+    if (A.prov.length) {
+      var top = A.prov.slice(0, 4).map(function (x) { return x.p + ' ' + x.n + ' 个'; }).join('、');
+      var p0 = A.prov[0].p;
+      var rowsP = A.rows.filter(function (o) { return shortProv(o.m.p) === p0; });
+      out.push({
+        cap: '最适宜的区域集中在 ' + top,
+        dur: 7500,
+        run: function () { map.fitBounds(bdBounds(rowsP, 6), { padding: BDPAD, duration: 2200 }); }
+      });
+      if (rowsP.length) {
+        var names = rowsP.slice(0, 5).map(function (o) { return o.m.n; }).join('、');
+        var topRow = rowsP[0];
+        out.push({
+          cap: names + ' 等地适宜度达到 <b>' + topRow.r[0] + '</b> 分，体感约 ' + Math.round(topRow.r[3]) + '°，阵风 ' + Math.round(topRow.r[4]) + ' 米每秒',
+          dur: 8500,
+          run: function () {
+            map.flyTo({ center: [topRow.m.x, topRow.m.y], zoom: 6.2, duration: 2000, padding: BDPAD });
+            bdSelect(topRow.id);
+          }
+        });
+      }
+    }
+
+    out.push({
+      cap: '北方和中东部大部分地区不适宜骑行，' + A.bad + ' 个区县气温偏低，出门注意保暖',
+      dur: 7500,
+      run: function () {
+        bdSelect(null);
+        map.fitBounds([[73.2, 17.6], [135.4, 53.9]], { padding: BDPAD, duration: 1800 });
+      }
+    });
+
+    if (d1 !== d0) {
+      var p1 = B.prov.slice(0, 3).map(function (x) { return x.p + ' ' + x.n + ' 个'; }).join('、');
+      var rowsB = B.rows.filter(function (o) { return shortProv(o.m.p) === (B.prov[0] ? B.prov[0].p : ''); });
+      out.push({
+        cap: '明天，适宜区县 <b>' + B.good + '</b> 个，' + p1,
+        dur: 7500,
+        run: function () {
+          state.day = d1; onDayChange();
+          if (rowsB.length) map.fitBounds(bdBounds(rowsB, 6), { padding: BDPAD, duration: 2200 });
+        }
+      });
+    }
+
+    out.push({
+      cap: '打开赤墀路书，输入县名，就能查到你家门口的骑游天气',
+      dur: 7000,
+      run: function () { map.fitBounds([[73.2, 17.6], [135.4, 53.9]], { padding: BDPAD, duration: 1600 }); }
+    });
+
+    return out;
+  }
+
+  function bdShow() {
+    var sc = BD.scenes[BD.i];
+    if (!sc) return;
+    var cap = document.getElementById('bdCap');
+    cap.innerHTML = sc.cap;
+    cap.classList.add('on');
+    sc.run();
+    clearTimeout(BD.timer);
+    BD.timer = setTimeout(function () {
+      if (!BD.run) return;
+      if (BD.i + 1 < BD.scenes.length) { BD.i++; bdShow(); }
+    }, sc.dur);
+  }
+
+  function bdStart() {
+    document.body.classList.add('bd-on');
+    var ds = DAYS[START].date.split('-');
+    document.getElementById('bdDate').textContent = ds[1] + '月' + ds[2] + '日 ' + DAYS[START].label;
+    BD.scenes = bdBuild();
+    BD.i = 0;
+    BD.run = true;
+    bdShow();
+    window.addEventListener('keydown', function (e) {
+      if (!BD.on) return;
+      if (e.key === ' ') {
+        e.preventDefault();
+        BD.run = !BD.run;
+        if (BD.run) bdShow(); else clearTimeout(BD.timer);
+      } else if (e.key === 'r' || e.key === 'R') {
+        clearTimeout(BD.timer); BD.i = 0; BD.run = true; bdShow();
+      } else if (e.key === 'Escape') {
+        BD.on = false; BD.run = false; clearTimeout(BD.timer);
+        document.body.classList.remove('bd-on');
+        bdSelect(null);
+      }
+    });
+  }
 
   // ---------- 启动 ----------
   window.__select = select;

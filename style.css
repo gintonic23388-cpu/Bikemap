@@ -406,3 +406,39 @@ a.rt:hover b{text-decoration:underline;text-underline-offset:2px}
   body.detail-open .brand,
   body.detail-open .wl-bar{display:none}
 }
+
+/* ---------- 播报模式（?broadcast=1） ---------- */
+.bdlink{color:var(--accent);text-decoration:none}
+.bdlink:hover{text-decoration:underline}
+.bd-top,.bd-cap,.bd-tag{display:none}
+body.bd-on .panel,
+body.bd-on .brand,
+body.bd-on .wl-bar,
+body.bd-on .legend,
+body.bd-on .detail,
+body.bd-on .zj-dr,
+body.bd-on .search,
+body.bd-on #tip{display:none !important}
+body.bd-on .bd-top{display:flex}
+body.bd-on .bd-cap{display:block}
+body.bd-on .bd-tag{display:block}
+body.bd-on #map{pointer-events:none}
+.bd-top{position:fixed;left:30px;right:30px;top:22px;z-index:40;justify-content:space-between;align-items:center;pointer-events:none}
+.bd-brand{font-size:22px;font-weight:800;letter-spacing:.06em;color:var(--ink);background:rgba(255,255,255,.86);
+  padding:7px 15px;border-radius:9px;box-shadow:var(--shadow);display:flex;align-items:center}
+.bd-brand em{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--accent);margin-right:8px}
+.bd-date{font-size:15px;font-weight:650;color:var(--ink2);background:rgba(255,255,255,.86);padding:7px 15px;
+  border-radius:9px;box-shadow:var(--shadow)}
+.bd-cap{position:fixed;left:50%;bottom:64px;transform:translateX(-50%);z-index:40;width:min(1000px,86vw);
+  background:rgba(24,34,29,.84);color:#fff;font-size:30px;font-weight:700;line-height:1.45;text-align:center;
+  padding:18px 32px;border-radius:16px;pointer-events:none;opacity:0;transition:opacity .45s;backdrop-filter:blur(6px)}
+.bd-cap.on{opacity:1}
+.bd-cap b{color:#F2D58A}
+.bd-tag{position:fixed;left:30px;bottom:22px;z-index:40;font-size:11.5px;color:var(--ink2);background:rgba(255,255,255,.82);
+  padding:5px 11px;border-radius:7px;pointer-events:none}
+@media (max-width:820px), (max-height:520px){
+  .bd-brand{font-size:15px;padding:5px 10px}
+  .bd-date{font-size:11px;padding:5px 10px}
+  .bd-cap{font-size:19px;padding:12px 16px;bottom:44px}
+  .bd-tag{font-size:9px;left:14px;bottom:10px}
+}
