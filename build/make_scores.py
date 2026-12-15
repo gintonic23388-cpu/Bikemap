@@ -174,6 +174,11 @@ def main():
         f.write("window.RIDE_SCORES=")
         json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
         f.write(";\n")
+    try:
+        import make_count
+        make_count.update(days_meta, out)
+    except Exception as e:
+        print("count update failed:", e, flush=True)
     print("counties", len(out), "days", len(days_meta), "size_MB", round(os.path.getsize(p) / 1048576, 2))
     print("days:", [x["date"] + x["label"] for x in days_meta])
     print("summary:", summary)
