@@ -460,3 +460,15 @@ body.bd-on #map{pointer-events:none}
 
 /* 播报模式：隐藏底部报幕（?broadcast=1&nocap=1 或按 C） */
 body.bd-on.bd-nocap .bd-cap{display:none !important}
+
+/* ---------- 播报模式：导出视频按钮 ---------- */
+.bd-right{display:flex;align-items:center;gap:8px;pointer-events:auto}
+.bd-rec{border:1px solid rgba(255,255,255,.8);background:rgba(255,255,255,.86);color:var(--ink2);
+  font-family:inherit;font-size:12px;font-weight:650;padding:7px 12px;border-radius:9px;cursor:pointer;
+  box-shadow:var(--shadow);transition:background .15s,color .15s}
+.bd-rec:hover{background:#fff;color:var(--ink)}
+.bd-rec.on{background:rgba(180,60,50,.92);color:#fff;border-color:rgba(180,60,50,.92)}
+body.bd-recording .bd-rec{display:none}
+@media (max-width:820px), (max-height:520px){
+  .bd-rec{font-size:10px;padding:5px 8px}
+}

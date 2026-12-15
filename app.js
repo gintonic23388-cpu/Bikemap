@@ -1081,7 +1081,7 @@
   });
 
   // ---------- 播报模式（?broadcast=1） ----------
-  var BD = { on: /[?&]broadcast=(1|manual)/.test(location.search), manual: /[?&]broadcast=manual/.test(location.search), noCap: /[?&]nocap=1/.test(location.search), scenes: [], i: 0, timer: null, run: true };
+  var BD = { on: /[?&]broadcast=(1|manual)/.test(location.search), manual: /[?&]broadcast=manual/.test(location.search), noCap: /[?&]nocap=1/.test(location.search), delay: +(location.search.match(/[?&]delay=(\d+)/) || [0, 0])[1] || 0, scenes: [], i: 0, timer: null, run: true };
 
   function bdScan(day) {
     var cntProv = {}, good = 0, great = 0, bad = 0, rows = [];
@@ -1188,6 +1188,8 @@
   function bdShow() {
     var sc = BD.scenes[BD.i];
     if (!sc) return;
+    BD.started = true;
+    BD.startedAt = Date.now();
     var cap = document.getElementById('bdCap');
     cap.innerHTML = sc.cap;
     cap.classList.add('on');
@@ -1212,15 +1214,88 @@
     if (tagEl) tagEl.textContent = bdTagText();
   }
 
+  // 可选功能：在播报模式下点「导出视频」，浏览器录制当前画面并下载 mp4/webm
+  function bdExport() {
+    if (BD.recording) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia || typeof MediaRecorder === 'undefined') {
+      alert('当前浏览器不支持导出视频，请用 Chrome 或 Edge 打开');
+      return;
+    }
+    navigator.mediaDevices.getDisplayMedia({ video: { displaySurface: 'browser' }, audio: false }).then(function (stream) {
+      var mime = MediaRecorder.isTypeSupported('video/mp4;codecs=avc3') ? 'video/mp4;codecs=avc3'
+        : MediaRecorder.isTypeSupported('video/mp4;codecs=avc1') ? 'video/mp4;codecs=avc1'
+        : (MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm');
+      var mr;
+      try {
+        mr = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 10 * 1024 * 1024 });
+      } catch (err) {
+        alert('无法开始录制：' + err.message);
+        stream.getTracks().forEach(function (t) { t.stop(); });
+        return;
+      }
+      var chunks = [];
+      mr.ondataavailable = function (e) { if (e.data && e.data.size) chunks.push(e.data); };
+      mr.onstop = function () {
+        stream.getTracks().forEach(function (t) { t.stop(); });
+        var isMp4 = mime.indexOf('mp4') >= 0;
+        var blob = new Blob(chunks, { type: isMp4 ? 'video/mp4' : 'video/webm' });
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = '赤墀路书-播报-' + ymd(new Date()) + (isMp4 ? '.mp4' : '.webm');
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 3000);
+        BD.recording = false;
+        document.body.classList.remove('bd-recording');
+        var b = document.getElementById('bdRec');
+        if (b) { b.classList.remove('on'); b.textContent = '● 导出视频'; }
+        var tg = document.querySelector('.bd-tag');
+        if (tg) tg.textContent = bdTagText();
+      };
+      BD.recording = true;
+      BD.recorder = mr;
+      document.body.classList.add('bd-recording');
+      var recBtn = document.getElementById('bdRec');
+      if (recBtn) { recBtn.classList.add('on'); recBtn.textContent = '● 录制中…'; }
+      var tg = document.querySelector('.bd-tag');
+      if (tg) tg.textContent = '指数由赤墀路书基于 Open-Meteo 公开预报计算，仅供参考，不构成气象预报';
+      // 从第 1 幕重新开始
+      clearTimeout(BD.timer);
+      BD.i = 0;
+      BD.run = true;
+      bdShow();
+      mr.start(1000);
+      var started = Date.now(), lastAt = null;
+      var iv = setInterval(function () {
+        if (!BD.recording) { clearInterval(iv); return; }
+        if (BD.i === BD.scenes.length - 1) { if (lastAt === null) lastAt = Date.now(); }
+        var done = lastAt !== null && Date.now() - lastAt > BD.scenes[BD.i].dur + 500;
+        if (done || Date.now() - started > 90000) {
+          clearInterval(iv);
+          if (mr.state !== 'inactive') mr.stop();
+        }
+      }, 200);
+    }).catch(function (err) {
+      if (err && err.name !== 'NotAllowedError' && err.name !== 'AbortError') console.warn(err);
+    });
+  }
+
   function bdStart() {
     document.body.classList.add('bd-on');
     bdSetNoCap(BD.noCap);
+    var recBtn0 = document.getElementById('bdRec');
+    if (recBtn0) recBtn0.addEventListener('click', bdExport);
     var ds = DAYS[START].date.split('-');
     document.getElementById('bdDate').textContent = ds[1] + '月' + ds[2] + '日 ' + DAYS[START].label;
     BD.scenes = bdBuild();
     BD.i = 0;
     BD.run = true;
-    bdShow();
+    window.__bd = BD;
+    if (BD.delay > 0) {
+      BD.timer = setTimeout(function () { if (BD.run && BD.i === 0) bdShow(); }, BD.delay);
+    } else {
+      bdShow();
+    }
     window.addEventListener('keydown', function (e) {
       if (!BD.on) return;
       if (e.key === ' ') {
@@ -1234,6 +1309,7 @@
       } else if (e.key === 'c' || e.key === 'C') {
         bdSetNoCap(!BD.noCap);
       } else if (e.key === 'Escape') {
+        if (BD.recording && BD.recorder && BD.recorder.state !== 'inactive') { BD.recorder.stop(); return; }
         BD.on = false; BD.run = false; clearTimeout(BD.timer);
         document.body.classList.remove('bd-on');
         bdSelect(null);
