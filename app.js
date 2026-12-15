@@ -336,11 +336,15 @@
     var good = (sm['极佳'] || 0) + (sm['很好'] || 0);
     var best = bestOf(state.day);
     var who = best.id ? META[best.id] : null;
+    var genMD = (S.generated || '').split(' ')[0];
+    var nowMD = (new Date().getMonth() + 1) + '/' + new Date().getDate();
+    var staleGen = genMD && genMD !== nowMD;
     document.getElementById('stats').innerHTML =
       '<b>' + good + '</b> 个区县适合骑游' +
       '<div class="stats-sub"><span>极佳 ' + (sm['极佳'] || 0) + '</span><span>很好 ' + (sm['很好'] || 0) + '</span>' +
       (who ? '<span>最佳 ' + best.s + ' 分 · ' + shortProv(who.p) + ' ' + who.n + '</span>' : '') + '</div>' +
       (good === 0 ? '<div class="stats-warn">这天全国都不太适合骑游，榜单只是相对最好的去处</div>' : '') +
+      (staleGen && !ALL_STALE ? '<div class="stats-warn">数据更新于 ' + S.generated + '，今天的预报还没到</div>' : '') +
       (ALL_STALE ? '<div class="stats-warn">数据停留在 ' + DAYS[DAYS.length - 1].date + '，请重新抓取天气</div>' : '');
   }
 
