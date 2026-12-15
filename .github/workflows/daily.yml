@@ -2,8 +2,10 @@ name: daily-update
 
 on:
   schedule:
-    - cron: '30 22 * * *'
+    - cron: '30 19 * * *'
   workflow_dispatch:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
