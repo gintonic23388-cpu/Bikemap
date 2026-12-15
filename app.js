@@ -8,6 +8,12 @@
 
   var GEO = window.RIDE_GEO, PROV = window.RIDE_PROV, COUNTRY = window.RIDE_COUNTRY, S = window.RIDE_SCORES;
   var ROUTES = window.RIDE_ROUTES || { byCounty: {}, bonus: {} };
+  var RIDE_COUNT = window.RIDE_COUNT || { counts: {}, dates: {}, since: '2026-12-15' };
+  function cntOf(id) { return (RIDE_COUNT.counts && RIDE_COUNT.counts[id]) || 0; }
+  function ctHtml(id) {
+    var n = cntOf(id);
+    return '<i class="ct' + (n ? '' : ' zero') + '" title="自 ' + (RIDE_COUNT.since || '2026-12-15') + ' 起拿到 100 分的次数">' + n + '</i>';
+  }
   if (!GEO || !S) { document.getElementById('boot').textContent = '数据文件没有加载成功'; return; }
 
   var META = Object.create(null);
@@ -110,12 +116,12 @@
   function fitPad() {
     if (isLandscapePhone()) return { top: 14, bottom: 14, left: 306, right: 14 };
     if (isMobile()) return { top: 82, bottom: Math.round(window.innerHeight * 0.58), left: 14, right: 14 };
-    return { top: 66, bottom: 40, left: 416, right: 70 };
+    return { top: 66, bottom: 40, left: 408, right: 390 };
   }
   function flyPad() {
     if (isLandscapePhone()) return { top: 14, bottom: 14, left: 16, right: 342 };
     if (isMobile()) return { top: 70, bottom: Math.round(window.innerHeight * 0.58), left: 16, right: 16 };
-    return { left: 400, right: 400 };
+    return { left: 400, right: 470 };
   }
 
   // 有国家级路线的区县点位
@@ -395,7 +401,7 @@
       html += '<li class="row' + (state.sel === it.id ? ' on' : '') + '" data-id="' + it.id + '">' +
         '<span class="rank">' + (i + 1) + '</span>' +
         '<span class="body"><span class="nm">' +
-        (ROUTES.byCounty[it.id] ? '<i class="star">★</i>' : '') + m.n +
+        (ROUTES.byCounty[it.id] ? '<i class="star">★</i>' : '') + m.n + ctHtml(it.id) +
         '</span><span class="pl">' + sub + '</span></span>' +
         '<span class="score" style="color:' + bandColor(r[0]) + '"><b>' + r[0] + '</b><i>' + BAND_NAMES[bandIdx(r[0])] + '</i></span>' +
         '</li>';
@@ -570,9 +576,33 @@
   function updateWishBtn() {
     wlN.textContent = Object.keys(WISH).length;
     dnN.textContent = Object.keys(DONE).length;
+    var rk = document.getElementById('rkN');
+    if (rk) rk.textContent = Object.keys(RIDE_COUNT.counts || {}).length;
   }
 
   function renderModal() {
+    if (LIST_MODE === 'rank') {
+      var counts = RIDE_COUNT.counts || {};
+      var ids = Object.keys(counts).filter(function (id) { return META[id]; })
+        .sort(function (a, b) { return counts[b] - counts[a]; });
+      WROWS = ids.map(function (id) { return { adcode: id, title: META[id].n }; });
+      wlTitle.textContent = '满分榜 · 100 分次数';
+      wlSub.textContent = ids.length ? ids.length + ' 个区县 · 自 ' + (RIDE_COUNT.since || '2026-12-15') + ' 起' : '';
+      if (!ids.length) {
+        wlBody.innerHTML = '<div class="wl-empty">还没有区县拿到 100 分</div>';
+        return;
+      }
+      var hk = '';
+      for (var k = 0; k < ids.length && k < 80; k++) {
+        var mk = META[ids[k]] || {};
+        hk += '<div class="wl-item"><div class="t">' + (k + 1) + '. ' + mk.n +
+          ' <span style="color:#B08A3E">' + counts[ids[k]] + '</span></div>' +
+          '<div class="m">' + shortProv(mk.p) + (mk.c && mk.c !== mk.n ? ' · ' + mk.c : '') + '</div>' +
+          '<div class="acts"><button data-act="go" data-i="' + k + '">在地图上看</button></div></div>';
+      }
+      wlBody.innerHTML = hk;
+      return;
+    }
     var src = LIST_MODE === 'done' ? DONE : WISH;
     var arr = Object.keys(src).map(function (k) { return src[k]; }).sort(function (a, b) { return b.ts - a.ts; });
     WROWS = arr;
@@ -601,6 +631,8 @@
 
   wlBtn.addEventListener('click', function () { openList('wish'); });
   dnBtn.addEventListener('click', function () { openList('done'); });
+  var rkBtn = document.getElementById('rkBtn');
+  if (rkBtn) rkBtn.addEventListener('click', function () { openList('rank'); });
   document.getElementById('wlClose').addEventListener('click', closeWish);
   wlMask.addEventListener('click', closeWish);
   wlBody.addEventListener('click', function (e) {
@@ -715,6 +747,7 @@
       mcell('风', r[5].toFixed(0) + ' <small>/ 阵风 ' + r[4].toFixed(0) + '</small>') +
       mcell('降水', r[6] + ' <small>mm · ' + r[7] + '%</small>') +
       mcell('空气', aqi >= 0 ? 'AQI ' + aqi : '未知') +
+      mcell('满分次数', cntOf(id) + ' <small>次</small>') +
       '</div>' +
       '<div class="sec-title">逐小时（6–21 时）</div>' +
       '<div class="chartbox" id="chartbox"><div class="chart-fail">正在取小时数据…</div></div>';
@@ -1190,6 +1223,23 @@
     });
   }
 
+  // ---------- 榜单布局：桌面在右侧独立面板，手机留在底部抽屉 ----------
+  var headEl = document.querySelector('.listhead');
+  function layoutRank() {
+    var rank = document.getElementById('rank');
+    var panel = document.querySelector('.panel');
+    var foot = document.querySelector('.panel-foot');
+    if (!rank || !headEl || !listEl) return;
+    var side = !isMobile() && !isLandscapePhone();
+    if (side) {
+      if (headEl.parentNode !== rank) { rank.appendChild(headEl); rank.appendChild(listEl); }
+    } else if (headEl.parentNode !== panel) {
+      panel.insertBefore(headEl, foot);
+      panel.insertBefore(listEl, foot);
+    }
+  }
+  window.addEventListener('resize', layoutRank);
+
   // ---------- 启动 ----------
   window.__select = select;
   updateWishBtn();
@@ -1197,5 +1247,6 @@
   window.__closeDetail = closeDetail;
   renderDays();
   renderStats();
+  layoutRank();
   renderList();
 })();
