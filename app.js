@@ -358,7 +358,7 @@
     renderStats();
     renderList();
     if (state.sel) renderDetail();
-    renderCloudForecast();
+    cloudDayChanged();
   }
 
   // ---------- 统计 ----------
@@ -1412,7 +1412,7 @@
 
   // ---------- 分享 / 清单备份 / 手机抽屉 ----------
   document.getElementById('shareBtn').addEventListener('click',function(){
-    var u=new URL(location.href);u.search='';u.searchParams.set('v','1.2');u.searchParams.set('day',DAYS[state.day].date);
+    var u=new URL(location.href);u.search='';u.searchParams.set('v','1.201');u.searchParams.set('day',DAYS[state.day].date);
     if(state.sel)u.searchParams.set('county',state.sel);
     if(state.origin){u.searchParams.set('origin',state.origin.name);u.searchParams.set('radius',state.radius);}
     if(state.filterRoute)u.searchParams.set('routes','1');
@@ -1432,144 +1432,252 @@
   handle.addEventListener('pointercancel',function(){startY=null;});setSheet(1);
   var from=shareParams.get('origin');if(from){state.origin=resolveCity(from);if(state.origin){locInput.value=state.origin.name;var rad=+shareParams.get('radius');if([0,100,200,400].indexOf(rad)>=0)state.radius=rad;document.getElementById('radius').value=state.radius;}}
   if(shareParams.get('routes')==='1'){state.filterRoute=true;chipRoute.classList.add('on');chipRoute.setAttribute('aria-pressed','true');}
-  // ---------- ver1.2: free satellite observations and model cloud fraction ----------
-  var LAYER = {mode:'score', band:'ir', hour:12, frames:[], idx:0, seq:0, play:null, cache:{}, tileReq:0, tileError:false, priorSheet:1};
+  // ---------- ver1.201: unified cloud timeline, colored imagery, double-buffer fades ----------
+  var LAYER={mode:'score',kind:null,hour:12,obs:[],timeline:[],idx:0,seq:0,serial:0,front:null,pending:null,
+    playing:false,playTimer:null,playLimit:0,cache:null,priorSheet:1,syncing:false};
   var GIBS='https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/';
-  var SAT = {
-    ir:{id:'Himawari_AHI_Band13_Clean_Infrared',matrix:'GoogleMapsCompatible_Level6',max:6},
-    vis:{id:'Himawari_AHI_Band3_Red_Visible_1km',matrix:'GoogleMapsCompatible_Level7',max:7}
-  };
-  var cloudGrid = (S.cloud && S.cloud.dates && S.cloud.cover) ? S.cloud : window.RIDE_CLOUD;
-  if(window.RIDE_CLOUD && cloudGrid && window.RIDE_CLOUD.generated>cloudGrid.generated)cloudGrid=window.RIDE_CLOUD;
-  var lbar=document.getElementById('layerBar'), satControls=document.getElementById('satControls'),
-      forecastControls=document.getElementById('forecastControls'), satTime=document.getElementById('satTime'),
-      satStatus=document.getElementById('satStatus'), satPlay=document.getElementById('satPlay'),
-      forecastHour=document.getElementById('forecastHour'), forecastStatus=document.getElementById('forecastStatus');
-  var EMPTY_CLOUD={type:'FeatureCollection',features:[]};
-  function layerBJ(iso){var d=new Date(iso);return isNaN(d.getTime())?'时间未知':new Date(d.getTime()+8*3600000).toISOString().slice(0,16).replace('T',' ')+' 北京时间';}
-  function layerSelected(){return document.querySelector('.layer-tabs [aria-pressed="true"]');}
-  function stopSat(){if(LAYER.play){clearInterval(LAYER.play);LAYER.play=null;}satPlay.textContent='▶ 回放';satPlay.setAttribute('aria-pressed','false');}
-  function satelliteRemove(){
-    LAYER.tileReq++;if(map.getLayer('satellite-cloud')) map.removeLayer('satellite-cloud');
-    if(map.getSource('satellite-cloud'))map.removeSource('satellite-cloud');
+  var SAT={id:'Himawari_AHI_Band13_Clean_Infrared',matrix:'GoogleMapsCompatible_Level6',max:6};
+  var cloudGrid=(S.cloud&&S.cloud.dates&&S.cloud.cover)?S.cloud:window.RIDE_CLOUD;
+  if(window.RIDE_CLOUD&&cloudGrid&&window.RIDE_CLOUD.generated>cloudGrid.generated)cloudGrid=window.RIDE_CLOUD;
+  var lbar=document.getElementById('layerBar'),controls=document.getElementById('cloudControls'),slider=document.getElementById('cloudTime'),
+      status=document.getElementById('cloudStatus'),play=document.getElementById('cloudPlay'),kindLabel=document.getElementById('cloudKind'),
+      timeLabel=document.getElementById('cloudTimeLabel'),sourceLabel=document.getElementById('cloudSource');
+  var ramp=[[0,20,36,75],[.25,38,80,156],[.50,23,156,181],[.73,47,191,140],[.88,238,196,66],[1,245,122,46]];
+  function colorAt(v){
+    v=Math.max(0,Math.min(1,v));
+    for(var j=1;j<ramp.length;j++)if(v<=ramp[j][0]){var a=ramp[j-1],b=ramp[j],f=(v-a[0])/(b[0]-a[0]);return [Math.round(a[1]+(b[1]-a[1])*f),Math.round(a[2]+(b[2]-a[2])*f),Math.round(a[3]+(b[3]-a[3])*f)];}
+    return ramp[ramp.length-1].slice(1);
   }
+  var LUT=Array.from({length:256},function(_,i){return colorAt(i/255);});
+  // Colorize the actual grayscale observation, preserving transparent pixels.
+  // This maps relative image brightness, NOT precipitation intensity or cloud fraction.
+  var tileCache=new Map(),MAX_TILES=160;
+  maplibregl.addProtocol('bikecloud',async function(params,controller){
+    var url=params.url.replace(/^bikecloud:\/\//,'https://');
+    if(!url.startsWith(GIBS+SAT.id+'/default/'))throw Error('Invalid cloud tile');
+    if(tileCache.has(url)){var hit=tileCache.get(url);tileCache.delete(url);tileCache.set(url,hit);return {data:hit.slice(0)};}
+    var response=await fetch(url,{signal:controller.signal});if(!response.ok)throw Error('Satellite tile HTTP '+response.status);
+    var blob=await response.blob(),bmp;
+    if(typeof createImageBitmap==='function')bmp=await createImageBitmap(blob);
+    else bmp=await new Promise(function(resolve,reject){var img=new Image(),object=URL.createObjectURL(blob);img.onload=function(){URL.revokeObjectURL(object);resolve(img);};img.onerror=function(){URL.revokeObjectURL(object);reject(Error('Image decode'));};img.src=object;});
+    var cv=document.createElement('canvas');cv.width=bmp.width;cv.height=bmp.height;
+    var ctx=cv.getContext('2d',{willReadFrequently:true});ctx.drawImage(bmp,0,0);if(bmp.close)bmp.close();
+    var id=ctx.getImageData(0,0,cv.width,cv.height),d=id.data;
+    for(var i=0;i<d.length;i+=4){if(!d[i+3])continue;var c=LUT[Math.round((d[i]+d[i+1]+d[i+2])/3)];d[i]=c[0];d[i+1]=c[1];d[i+2]=c[2];}
+    ctx.putImageData(id,0,0);if(controller.signal.aborted)throw new DOMException('Aborted','AbortError');
+    var out=await new Promise(function(resolve,reject){cv.toBlob(function(x){x?resolve(x):reject(Error('PNG encode'));},'image/png');});
+    var buffer=await out.arrayBuffer();if(!controller.signal.aborted){tileCache.set(url,buffer);if(tileCache.size>MAX_TILES)tileCache.delete(tileCache.keys().next().value);}
+    return {data:buffer.slice(0)};
+  });
+  function layerBJ(iso){var d=new Date(iso);return isNaN(d.getTime())?'时间未知':new Date(d.getTime()+8*3600000).toISOString().slice(0,16).replace('T',' ');}
+  function rangeVal(){return Math.min(LAYER.timeline.length-1,Math.max(0,+slider.value));}
+  function stopCloud(){LAYER.playing=false;if(LAYER.playTimer)clearTimeout(LAYER.playTimer);LAYER.playTimer=null;play.textContent='▶';play.setAttribute('aria-pressed','false');}
+  function removeCloudLayer(id){if(!id)return;if(map.getLayer(id))map.removeLayer(id);if(map.getSource(id))map.removeSource(id);}
+  function cancelPending(){var p=LAYER.pending;if(!p)return;LAYER.pending=null;p.cleanup();removeCloudLayer(p.id);}
+  function clearCloud(){cancelPending();if(LAYER.front){removeCloudLayer(LAYER.front.id);LAYER.front=null;}map.getStyle().layers.filter(function(l){return l.id.indexOf('cloud-frame-')===0;}).forEach(function(l){removeCloudLayer(l.id);});LAYER.kind=null;}
+  function initCloudLayer(){/* raster layers are created lazily, one current and one loading. */}
   function layerSet(mode){
-    if(!map.getLayer('county-fill')||BD.on)return;
-    if(mode===LAYER.mode)return;
+    if(!map.getLayer('county-fill')||BD.on||mode===LAYER.mode)return;
     if(isMobile()&&!isLandscapePhone()){
-      if(LAYER.mode==='score'&&mode!=='score'){LAYER.priorSheet=level;setSheet(0);}
-      else if(mode==='score')setSheet(LAYER.priorSheet);
+      if(mode==='cloud'){LAYER.priorSheet=level;setSheet(0);}
+      else setSheet(LAYER.priorSheet);
     }
-    LAYER.seq++;stopSat();satelliteRemove();LAYER.mode=mode;
+    LAYER.seq++;stopCloud();clearCloud();LAYER.mode=mode;
     document.body.dataset.cloudMode=mode;
     lbar.querySelectorAll('[data-layer]').forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.layer===mode));});
-    satControls.hidden=mode!=='sat';forecastControls.hidden=mode!=='forecast';
+    controls.hidden=mode!=='cloud';
     map.setPaintProperty('county-fill','fill-opacity',mode==='score'?.98:.10);
     map.setPaintProperty('county-line','line-opacity',mode==='score'?1:.35);
     map.setPaintProperty('prov-line','line-opacity',mode==='score'?1:.80);
-    if(map.getLayer('forecast-cloud'))map.setLayoutProperty('forecast-cloud','visibility',mode==='forecast'?'visible':'none');
-    if(mode==='sat'){satRefresh(false);}
-    else if(mode==='forecast'){renderCloudForecast();}
-  }
-  function parseDomains(xml, start, end){
-    var doc=new DOMParser().parseFromString(xml,'application/xml');
-    if(doc.getElementsByTagName('parsererror').length)throw Error('Invalid time index');
-    var all=[];
-    Array.from(doc.getElementsByTagName('Domain')).forEach(function(node){
-      node.textContent.trim().split(',').forEach(function(seg){
-        var x=seg.trim().split('/'),a=Date.parse(x[0]), b=x.length>1?Date.parse(x[1]):a;
-        if(!Number.isFinite(a)||!Number.isFinite(b)||a>b)return;
-        var step=(x[2]&&/^PT(\d+)M$/.test(x[2]))?Number(RegExp.$1)*60000:600000;
-        if(!(step>0))return;
-        for(var t=a+Math.max(0,Math.ceil((start-a)/step))*step;t<=Math.min(end,b);t+=step){all.push(new Date(t).toISOString().replace('.000',''));}
-      });
-    });
-    return Array.from(new Set(all)).sort().slice(-13);
-  }
-  function satRefresh(force){
-    stopSat();var seq=++LAYER.seq,band=LAYER.band,spec=SAT[band],cache=LAYER.cache[band];
-    satStatus.textContent='正在获取卫星观测时间…';satTime.disabled=true;satPlay.disabled=true;
-    function loadFrames(frames){
-      if(seq!==LAYER.seq||LAYER.mode!=='sat')return;
-      if(!frames.length)throw Error('No recent imagery');
-      LAYER.frames=frames;LAYER.idx=frames.length-1;satTime.max=String(LAYER.idx);satTime.value=String(LAYER.idx);
-      satTime.disabled=false;satPlay.disabled=frames.length<2;
-      drawSat(LAYER.idx);
+    // Remove legacy gray background without altering the score-map palette.
+    map.setPaintProperty('bg','background-color',mode==='score'?'#E7E2D6':'#152944');
+    if(isMobile()&&!isLandscapePhone()&&map.getZoom()<4.5){
+      // Recenter nationwide views into the open map area after the bottom sheet moves.
+      var pad=mode==='cloud'?{top:Math.min(280,Math.round(window.innerHeight*.34)),bottom:140,left:10,right:54}:{top:122,bottom:Math.round(window.innerHeight*.52),left:12,right:12};
+      map.fitBounds([[73.2,17.6],[135.4,53.9]],{padding:pad,duration:350});
     }
-    if(!force && cache && Date.now()-cache.at<5*60000){loadFrames(cache.frames);return;}
+    if(mode==='cloud'){
+      buildTimeline();
+      var prefer=DAYS[state.day].date!==TODAY;
+      if(prefer)chooseDate(DAYS[state.day].date,LAYER.hour);
+      refreshObs(false,!prefer);
+    }
+  }
+  function parseDomains(xml,start,end){
+    var doc=new DOMParser().parseFromString(xml,'application/xml');if(doc.getElementsByTagName('parsererror').length)throw Error('Invalid time index');
+    var all=[];Array.from(doc.getElementsByTagName('Domain')).forEach(function(node){node.textContent.trim().split(',').forEach(function(seg){
+      var x=seg.trim().split('/'),a=Date.parse(x[0]),b=x.length>1?Date.parse(x[1]):a;
+      if(!Number.isFinite(a)||!Number.isFinite(b)||a>b)return;var m=x[2]&&x[2].match(/^PT(\d+)M$/),step=m?+m[1]*60000:600000;
+      if(step<=0)return;for(var t=a+Math.max(0,Math.ceil((start-a)/step))*step;t<=Math.min(end,b);t+=step)all.push(new Date(t).toISOString().replace('.000',''));
+    });});return Array.from(new Set(all)).sort().slice(-13);
+  }
+  function buildTimeline(){
+    var previous=LAYER.timeline[LAYER.idx], now=Math.floor(Date.now()/3600000)*3600000,latest=LAYER.obs.length?Date.parse(LAYER.obs[LAYER.obs.length-1]):-Infinity;
+    var frames=LAYER.obs.map(function(iso){return {key:'s'+iso,kind:'sat',ts:iso,t:Date.parse(iso)};});
+    if(cloudGrid&&cloudGrid.dates&&cloudGrid.cover)cloudGrid.dates.forEach(function(date,d){
+      for(var h=0;h<24;h++){var iso=date+'T'+pad2(h)+':00:00+08:00',t=Date.parse(iso);
+        if(t>=now&&t>latest)frames.push({key:'f'+date+'-'+h,kind:'forecast',t:t,ts:iso,date:date,hour:h,index:d*24+h});
+      }
+    });
+    LAYER.timeline=frames;var same=previous?frames.findIndex(function(e){return e.key===previous.key;}):-1;
+    LAYER.idx=same>=0?same:Math.max(0,LAYER.obs.length-1);
+    slider.max=String(Math.max(0,frames.length-1));slider.value=String(LAYER.idx);slider.disabled=!frames.length;
+    var boundary=frames.length>1?100*Math.max(0,LAYER.obs.length-1)/(frames.length-1):0;
+    slider.style.setProperty('--obs-end',boundary+'%');
+    play.disabled=frames.length<2;
+  }
+  function refreshObs(force,preferLatest){
+    stopCloud();var seq=++LAYER.seq,cache=LAYER.cache;
+    function apply(frames){
+      if(seq!==LAYER.seq||LAYER.mode!=='cloud')return;
+      LAYER.obs=frames;buildTimeline();
+      if(preferLatest||!LAYER.front&&!LAYER.pending){
+        var idx=frames.length?frames.length-1:0;
+        if(LAYER.timeline.length)chooseFrame(idx);
+        else status.textContent='暂无可用卫星与预报云量时刻。';
+      }
+    }
+    if(!force&&cache&&Date.now()-cache.at<5*60000){apply(cache.frames);return;}
+    if(preferLatest&&!LAYER.front)status.textContent='正在获取最近的卫星观测时刻…';
     var end=Date.now(),start=end-3*3600000;
     var fmt=function(t){return new Date(Math.floor(t/600000)*600000).toISOString().replace('.000','');};
-    var url=GIBS+'1.0.0/'+spec.id+'/default/'+spec.matrix+'/all/'+fmt(start)+'--'+fmt(end)+'.xml';
-    fetch(url).then(function(r){if(!r.ok)throw Error('HTTP '+r.status);return r.text();}).then(function(xml){
-      var frames=parseDomains(xml,start,end);
-      if(!frames.length)throw Error('No imagery in previous 3 hours');
-      LAYER.cache[band]={at:Date.now(),frames:frames};loadFrames(frames);
-    }).catch(function(){
-      if(seq!==LAYER.seq||LAYER.mode!=='sat')return;
-      if(cache&&cache.frames.length){loadFrames(cache.frames);satStatus.textContent='最新时间索引不可用，显示上次获取的 '+layerBJ(cache.frames[cache.frames.length-1]);}
-      else {satelliteRemove();satStatus.textContent='卫星观测暂不可用。请稍后点「最新」重试。';satPlay.disabled=true;}
+    var url=GIBS+'1.0.0/'+SAT.id+'/default/'+SAT.matrix+'/all/'+fmt(start)+'--'+fmt(end)+'.xml';
+    fetch(url).then(function(r){if(!r.ok)throw Error('HTTP '+r.status);return r.text();}).then(function(text){
+      var frames=parseDomains(text,start,end);if(!frames.length)throw Error('No recent imagery');
+      LAYER.cache={at:Date.now(),frames:frames};apply(frames);
+    }).catch(function(){if(seq!==LAYER.seq||LAYER.mode!=='cloud')return;
+      if(cache&&cache.frames.length)apply(cache.frames);
+      else{LAYER.obs=[];buildTimeline();if(LAYER.timeline.length&&(preferLatest||!LAYER.front))chooseFrame(0);
+        status.textContent='实况暂不可用；仍可查看未来预报，稍后点击「实况」重试。';}
     });
   }
-  function drawSat(i){
-    if(LAYER.mode!=='sat'||!LAYER.frames[i])return;
-    var spec=SAT[LAYER.band],ts=LAYER.frames[i];
-    LAYER.idx=i;satTime.value=String(i);satelliteRemove();var rq=LAYER.tileReq;LAYER.tileError=false;
-    var tile=GIBS+spec.id+'/default/'+ts+'/'+spec.matrix+'/{z}/{y}/{x}.png';
-    satStatus.textContent='观测 '+layerBJ(ts)+' · 图像载入中';
-    map.addSource('satellite-cloud',{type:'raster',tiles:[tile],tileSize:256,minzoom:0,maxzoom:spec.max,
-      bounds:[55,-20,155,65],attribution:'NASA GIBS / JMA Himawari-9'});
-    map.addLayer({id:'satellite-cloud',type:'raster',source:'satellite-cloud',paint:{'raster-opacity':.90,'raster-fade-duration':0}},'county-line');
-    map.once('idle',function(){
-      if(rq!==LAYER.tileReq||LAYER.mode!=='sat')return;
-      var age=Math.max(0,Math.round((Date.now()-Date.parse(ts))/60000));
-      satStatus.textContent='观测 '+layerBJ(ts)+' · '+age+' 分钟前'+(LAYER.tileError?' · 部分图块不可用': '')+(LAYER.band==='vis'?' · 夜间可见光昏暗':'');
-    });
+  function chooseDate(date,hour){
+    var want=Date.parse(date+'T'+pad2(hour)+':00:00+08:00'),best=-1,delta=Infinity;
+    LAYER.timeline.forEach(function(e,i){if(e.kind==='forecast'&&e.date===date&&Math.abs(e.t-want)<delta){best=i;delta=Math.abs(e.t-want);}});
+    if(best>=0){chooseFrame(best);return;}
+    if(date===TODAY&&LAYER.obs.length)chooseFrame(LAYER.obs.length-1);
+    else status.textContent='该日期暂未取得云量预报。';
   }
-  map.on('error',function(e){
-    if(LAYER.mode==='sat'&&e.sourceId==='satellite-cloud'){LAYER.tileError=true;satStatus.textContent='部分卫星图块不可用 · 观测 '+layerBJ(LAYER.frames[LAYER.idx]||'');}
-  });
-  function initCloudLayer(){
-    map.addSource('forecast-cloud',{type:'geojson',data:EMPTY_CLOUD});
-    map.addLayer({id:'forecast-cloud',type:'fill',source:'forecast-cloud',layout:{visibility:'none'},paint:{
-      'fill-color':['case',['<',['get','c'],0],'#a4afb0',['interpolate',['linear'],['get','c'],0,'#233f58',30,'#4c748b',60,'#9daeb5',85,'#d6dee1',100,'#ffffff']],
-      'fill-opacity':.9,'fill-outline-color':'rgba(255,255,255,0.08)'
-    }},'county-line');
+  function cloudDayChanged(){
+    if(LAYER.mode==='cloud'&&!LAYER.syncing){stopCloud();chooseDate(DAYS[state.day].date,LAYER.hour);}
   }
-  function renderCloudForecast(){
-    if(LAYER.mode!=='forecast'||!map.getSource('forecast-cloud'))return;
-    var date=DAYS[state.day].date,hour=+forecastHour.value;
-    LAYER.hour=hour;document.getElementById('forecastTime').textContent=date+' '+pad2(hour)+':00';
-    if(!cloudGrid||!cloudGrid.dates||!cloudGrid.cover||!cloudGrid.lats||!cloudGrid.lons||cloudGrid.dates.indexOf(date)<0){
-      map.getSource('forecast-cloud').setData(EMPTY_CLOUD);forecastStatus.textContent='该日期云量预报暂无数据。请换一天或等待更新。';return;
+  function updateLabel(e){
+    if(!e)return;
+    kindLabel.textContent=e.kind==='sat'?'实况':'预报';
+    kindLabel.dataset.kind=e.kind;timeLabel.textContent=layerBJ(e.ts);
+    document.getElementById('cloudLow').textContent=e.kind==='sat'?'相对暗':'少云 0%';
+    document.getElementById('cloudHigh').textContent=e.kind==='sat'?'相对亮':'阴云 100%';
+    sourceLabel.innerHTML=e.kind==='sat'?'Himawari-9 红外亮度伪彩 · 非降水/云量 · <a href="https://nasa-gibs.github.io/gibs-api-docs/" target="_blank" rel="noopener">NASA GIBS</a> / JMA':'Open-Meteo 2°网格平滑显示 · 非实拍 · 区县详情另有云量';
+  }
+  function displayMeta(e){
+    updateLabel(e);LAYER.kind=e.kind;
+    if(e.kind==='forecast'){
+      LAYER.hour=e.hour;
+      var d=DAYS.findIndex(function(x){return x.date===e.date;});
+      if(d>=0&&d!==state.day){LAYER.syncing=true;state.day=d;onDayChange();LAYER.syncing=false;}
+      updateLocalCloud();
+    }else {
+      var today=DAYS.findIndex(function(x){return x.date===TODAY;});
+      if(today>=0&&today!==state.day){LAYER.syncing=true;state.day=today;onDayChange();LAYER.syncing=false;}
     }
-    var index=cloudGrid.dates.indexOf(date)*24+hour,features=[],step=cloudGrid.step/2;
-    cloudGrid.lats.forEach(function(lat,yi){cloudGrid.lons.forEach(function(lon,xi){
-      var series=cloudGrid.cover[yi*cloudGrid.lons.length+xi]||'', v=series[index], n=v==='A'?100:/^[0-9]$/.test(v||'')?+v*10:-1;
-      features.push({type:'Feature',properties:{c:n},geometry:{type:'Polygon',coordinates:[[[lon-step,lat-step],[lon+step,lat-step],[lon+step,lat+step],[lon-step,lat+step],[lon-step,lat-step]]]}});
-    });});
-    map.getSource('forecast-cloud').setData({type:'FeatureCollection',features:features});
-    var valid=features.filter(function(f){return f.properties.c>=0;}).length;
-    forecastStatus.textContent='生成 '+layerBJ(cloudGrid.generated)+' · '+valid+'/'+features.length+' 个网格有效'+(cloudGrid.generated.slice(0,10)<TODAY?' · 非今日更新':'')+' · 灰色为缺数据';
+  }
+  function statusFor(e,partial){
+    if(e.kind==='sat')return '实况观测 '+Math.max(0,Math.round((Date.now()-e.t)/60000))+' 分钟前'+(partial?' · 部分图块不可用':'');
+    var valid=e.valid==null?'-':e.valid;
+    return '生成 '+layerBJ(cloudGrid.generated)+' · '+valid+'/'+cloudGrid.cover.length+' 网格有效'+(cloudGrid.generated.slice(0,10)<TODAY?' · 非今日更新':'')+' · 插值仅作视觉平滑';
+  }
+  function rasterForForecast(e){
+    var rows=cloudGrid.lats,cols=cloudGrid.lons,step=cloudGrid.step,west=cols[0]-step/2,east=cols[cols.length-1]+step/2,
+      south=rows[0]-step/2,north=rows[rows.length-1]+step/2;
+    var vals=cloudGrid.cover.map(function(series){var v=(series||'')[e.index];return v==='A'?100:/^[0-9]$/.test(v||'')?+v*10:-1;});
+    e.valid=vals.filter(function(v){return v>=0;}).length;
+    var cv=document.createElement('canvas');cv.width=384;cv.height=256;var ctx=cv.getContext('2d'),img=ctx.createImageData(cv.width,cv.height),a=img.data,nx=cols.length,ny=rows.length;
+    function merc(lat){return Math.log(Math.tan(Math.PI/4+lat*Math.PI/360));}
+    var mn=merc(north),ms=merc(south);
+    for(var y=0;y<cv.height;y++){
+      var my=mn+(ms-mn)*(y+.5)/cv.height,lat=(2*Math.atan(Math.exp(my))-Math.PI/2)*180/Math.PI;
+      var yy=Math.max(0,Math.min(ny-1,(lat-rows[0])/step)),y0=Math.floor(yy),y1=Math.min(ny-1,y0+1),fy=yy-y0;
+      for(var x=0;x<cv.width;x++){
+        var lon=west+(east-west)*(x+.5)/cv.width,xx=Math.max(0,Math.min(nx-1,(lon-cols[0])/step)),x0=Math.floor(xx),x1=Math.min(nx-1,x0+1),fx=xx-x0;
+        var v00=vals[y0*nx+x0],v01=vals[y0*nx+x1],v10=vals[y1*nx+x0],v11=vals[y1*nx+x1],i=(y*cv.width+x)*4;
+        if([v00,v01,v10,v11].some(function(v){return v<0;})){a[i]=a[i+1]=a[i+2]=0;a[i+3]=0;continue;}
+        var v=(v00*(1-fx)+v01*fx)*(1-fy)+(v10*(1-fx)+v11*fx)*fy,c=LUT[Math.round(v*2.55)];
+        a[i]=c[0];a[i+1]=c[1];a[i+2]=c[2];a[i+3]=255;
+      }
+    }
+    ctx.putImageData(img,0,0);
+    return {type:'image',url:cv.toDataURL('image/png'),coordinates:[[west,north],[east,north],[east,south],[west,south]]};
+  }
+  function sourceFor(e){
+    if(e.kind==='forecast')return rasterForForecast(e);
+    var tile=(GIBS+SAT.id+'/default/'+e.ts+'/'+SAT.matrix+'/{z}/{y}/{x}.png').replace('https://','bikecloud://');
+    return {type:'raster',tiles:[tile],tileSize:256,minzoom:0,maxzoom:SAT.max,bounds:[55,-20,155,65],attribution:'NASA GIBS / JMA Himawari-9 (false color by Bikemap)'};
+  }
+  function scheduleAdvance(){
+    if(!LAYER.playing)return;
+    clearTimeout(LAYER.playTimer);
+    LAYER.playTimer=setTimeout(function(){
+      if(!LAYER.playing||LAYER.mode!=='cloud')return;
+      if(LAYER.idx>=LAYER.timeline.length-1||LAYER.playLimit<=0){stopCloud();return;}
+      LAYER.playLimit--;chooseFrame(LAYER.idx+1);
+    },1000);
+  }
+  function chooseFrame(i){
+    if(LAYER.mode!=='cloud'||!LAYER.timeline[i])return;
+    LAYER.idx=i;slider.value=String(i);var e=LAYER.timeline[i];
+    if(LAYER.front&&LAYER.front.entry.key===e.key){cancelPending();displayMeta(e);status.textContent=statusFor(e,false);scheduleAdvance();return;}
+    cancelPending();var id='cloud-frame-'+(++LAYER.serial),source=sourceFor(e),old=LAYER.front;
+    // Layer remains barely visible while tiles load. The front is never cleared.
+    // Keep the displayed timestamp attached to the on-screen frame until the replacement is ready.
+    if(!old)updateLabel(e);
+    status.textContent='正在预加载 '+layerBJ(e.ts)+' '+(e.kind==='sat'?'实况':'预报')+'…'+(old?'（保留当前帧）':'');
+    map.addSource(id,source);
+    map.addLayer({id:id,type:'raster',source:id,paint:{'raster-opacity':.01,'raster-opacity-transition':{duration:520,delay:0},'raster-fade-duration':0}},'county-line');
+    var timeout,checkTimer,errors=0,loaded=0,done=false;
+    function cleanup(){clearTimeout(timeout);clearTimeout(checkTimer);map.off('sourcedata',onData);map.off('error',onError);map.off('idle',onIdle);}
+    function failure(){
+      if(done||!LAYER.pending||LAYER.pending.id!==id)return;
+      done=true;cleanup();removeCloudLayer(id);LAYER.pending=null;stopCloud();
+      if(old){var oldIndex=LAYER.timeline.findIndex(function(x){return x.key===old.entry.key;});if(oldIndex>=0){LAYER.idx=oldIndex;slider.value=String(oldIndex);}displayMeta(old.entry);}
+      status.textContent='该时刻图像暂不可用'+(old?'；保留上一帧':'')+'。请重试。';
+    }
+    function ready(){
+      if(done||!LAYER.pending||LAYER.pending.id!==id||LAYER.mode!=='cloud')return;
+      if(!map.getSource(id)||!map.isSourceLoaded(id))return;
+      if(errors&&!loaded&&e.kind==='sat'){failure();return;}
+      done=true;cleanup();LAYER.pending=null;LAYER.front={id:id,entry:e};
+      map.setPaintProperty(id,'raster-opacity',.96);
+      if(old&&map.getLayer(old.id)){map.setPaintProperty(old.id,'raster-opacity',0);setTimeout(function(){removeCloudLayer(old.id);},580);}
+      displayMeta(e);status.textContent=statusFor(e,errors>0);scheduleAdvance();
+    }
+    function check(){clearTimeout(checkTimer);checkTimer=setTimeout(ready,170);}
+    function onData(ev){if(ev.sourceId===id){if(ev.sourceDataType==='content')loaded++;check();}}
+    function onError(ev){if(ev.sourceId===id){errors++;check();}}
+    function onIdle(){check();}
+    LAYER.pending={id:id,cleanup:cleanup};map.on('sourcedata',onData);map.on('error',onError);map.on('idle',onIdle);
+    timeout=setTimeout(failure,15000);check();
   }
   lbar.addEventListener('click',function(e){var b=e.target.closest('[data-layer]');if(b)layerSet(b.dataset.layer);});
-  document.getElementById('satBand').addEventListener('change',function(e){LAYER.band=e.target.value;stopSat();satelliteRemove();satRefresh(false);});
-  document.getElementById('satLatest').addEventListener('click',function(){satRefresh(true);});
-  satTime.addEventListener('input',function(){stopSat();satStatus.textContent='选择观测 '+layerBJ(LAYER.frames[+satTime.value]||'');});
-  satTime.addEventListener('change',function(){drawSat(+satTime.value);});
-  satPlay.addEventListener('click',function(){if(LAYER.play){stopSat();return;}if(LAYER.frames.length<2)return;
-    drawSat(0);satPlay.textContent='Ⅱ 暂停';satPlay.setAttribute('aria-pressed','true');LAYER.play=setInterval(function(){
-      if(LAYER.mode!=='sat'||LAYER.idx>=LAYER.frames.length-1){stopSat();return;}drawSat(LAYER.idx+1);},2200);
+  document.getElementById('cloudLatest').addEventListener('click',function(){refreshObs(true,true);});
+  document.getElementById('cloudBack').addEventListener('click',function(){stopCloud();chooseFrame(Math.max(0,LAYER.idx-1));});
+  document.getElementById('cloudNext').addEventListener('click',function(){stopCloud();chooseFrame(Math.min(LAYER.timeline.length-1,LAYER.idx+1));});
+  slider.addEventListener('input',function(){
+    stopCloud();var e=LAYER.timeline[rangeVal()];if(e)status.textContent='选择 '+(e.kind==='sat'?'实况 ':'预报 ')+layerBJ(e.ts)+' · 松手加载';
   });
-  forecastHour.addEventListener('input',function(){renderCloudForecast();updateLocalCloud();});
-  document.addEventListener('visibilitychange',function(){if(document.hidden)stopSat();});
+  slider.addEventListener('change',function(){chooseFrame(rangeVal());});
+  play.addEventListener('click',function(){
+    if(LAYER.playing){stopCloud();return;}if(LAYER.timeline.length<2)return;
+    LAYER.playing=true;LAYER.playLimit=30;play.textContent='Ⅱ';play.setAttribute('aria-pressed','true');
+    if(LAYER.idx>=LAYER.timeline.length-1||LAYER.front&&LAYER.front.entry.kind==='sat')chooseFrame(0);
+    else if(!LAYER.pending)scheduleAdvance();
+  });
+  document.addEventListener('visibilitychange',function(){if(document.hidden)stopCloud();});
   function updateLocalCloud(){
     var box=document.getElementById('localCloud'),h=window.__localCloud;
     if(!box||!h||h.id!==state.sel||h.day!==state.day)return;
-    var hour=LAYER.mode==='forecast'?LAYER.hour:12, rows=h.rows.filter(function(r){return r.hour===hour;});
-    if(rows.length&&Number.isFinite(rows[0].cloud_cover)){
-      box.textContent='区县中心 '+pad2(hour)+':00 预报云量 '+Math.round(rows[0].cloud_cover)+'%（Open-Meteo）';
-    }else if(LAYER.mode==='forecast')box.textContent='该时段区县中心云量不可用，请查看全国趋势层。';
-    else box.textContent='区县中心当日云量预报暂不可用。';
+    var hour=LAYER.mode==='cloud'&&LAYER.kind==='forecast'?LAYER.hour:12,rows=h.rows.filter(function(r){return r.hour===hour;});
+    if(rows.length&&Number.isFinite(rows[0].cloud_cover))box.textContent='区县中心 '+pad2(hour)+':00 预报云量 '+Math.round(rows[0].cloud_cover)+'%（Open-Meteo）';
+    else box.textContent='该时段区县中心云量暂不可用。';
   }
 
   // ---------- 启动 ----------
