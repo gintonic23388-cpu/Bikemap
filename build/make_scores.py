@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """日预报 + AQI -> 骑游适宜度，输出前端紧凑数据。"""
 import json, os, math
-from datetime import date
+from datetime import date, datetime, timezone, timedelta
 from collections import Counter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -56,19 +56,22 @@ def other_s(uv, code):
 
 def day_row(d, i, aqi):
     def g(k):
-        v = d[k][i]
-        return v
+        vals = d.get(k, [])
+        v = vals[i] if i < len(vals) else None
+        return v if isinstance(v, (int, float)) and math.isfinite(v) else None
 
     tmax, tmin = g("temperature_2m_max"), g("temperature_2m_min")
-    if tmax is None:
+    if tmax is None or tmin is None:
         return None
     ahi, alo = g("apparent_temperature_max"), g("apparent_temperature_min")
     tapp = 0.65 * (ahi if ahi is not None else tmax) + 0.35 * (alo if alo is not None else tmin)
-    p = g("precipitation_sum") or 0
-    pr = g("precipitation_probability_max") or 0
-    w = g("wind_speed_10m_max") or 0
-    gu = g("wind_gusts_10m_max") or 0
-    code = g("weather_code") or 0
+    p = g("precipitation_sum")
+    pr = g("precipitation_probability_max")
+    w = g("wind_speed_10m_max")
+    gu = g("wind_gusts_10m_max")
+    code = g("weather_code")
+    if any(v is None for v in (p, pr, w, gu, code)):
+        return None
     uv = g("uv_index_max") or 0
 
     c_s = comfort(tapp, tmax)
@@ -103,7 +106,8 @@ def main():
     except Exception:
         RB = {}
     out = {}
-    dates = None
+    today = datetime.now(timezone(timedelta(hours=8))).date()
+    dates = [(today + timedelta(days=i)).isoformat() for i in range(8)]
     nbatch = (len(centers) + BATCH - 1) // BATCH
     for bi in range(nbatch):
         wp = os.path.join(CACHE, "wx_%03d.json" % bi)
@@ -126,29 +130,32 @@ def main():
             d = wxs[i].get("daily")
             if not d:
                 continue
-            dates = d["time"]
+            day_index = {v: j for j, v in enumerate(d.get("time", []))}
             a = aqs[i] if i < len(aqs) else None
-            aq_rows = []
-            if a and a.get("hourly") and a["hourly"].get("european_aqi"):
-                vals = a["hourly"]["european_aqi"]
-                for day in range(8):
-                    idx = min(day, 6)
-                    seg = [v for v in vals[idx * 24 + 9: idx * 24 + 18] if v is not None]
-                    aq_rows.append(sum(seg) / len(seg) if seg else None)
-            else:
-                aq_rows = [None] * 8
+            aq_by_date = {}
+            if a and a.get("hourly"):
+                hourly = a["hourly"]
+                for ts, v in zip(hourly.get("time", []), hourly.get("european_aqi", [])):
+                    if isinstance(v, (int, float)) and math.isfinite(v) and 9 <= int(ts[11:13]) < 18:
+                        aq_by_date.setdefault(ts[:10], []).append(v)
             rows = []
             bonus = RB.get(c["adcode"], 0)
-            for day in range(8):
-                r = day_row(d, day, aq_rows[day] if day < len(aq_rows) else None)
+            for ds in dates:
+                aq_values = aq_by_date.get(ds, [])
+                aq_value = sum(aq_values) / len(aq_values) if aq_values else None
+                r = day_row(d, day_index[ds], aq_value) if ds in day_index else None
                 if not r:
-                    r = [0, 0, 0, 0, 0, 0, 0, 0, -1, 0, 0, 0, 0, 0, 0]
+                    r = [-1, 0, 0, 0, 0, 0, 0, 0, -1, 0, 0, 0, 0, 0, 0]
+                wx_score = r[0]
+                # 保留原始统计用的综合分字段，增加独立天气分。
                 if bonus and r[0] > 0:
                     r[0] = min(100, r[0] + bonus)
-                r.append(bonus)
+                r.extend([bonus, wx_score])
                 rows.append(r)
             out[c["adcode"]] = rows
 
+    if not out or not any(row[16] >= 0 for rows in out.values() for row in rows):
+        raise RuntimeError("未获得有效日预报，保留线上已有数据")
     days_meta = []
     for ds in dates[:8]:
         y, m, dd = map(int, ds.split("-"))
@@ -167,8 +174,8 @@ def main():
                     break
         summary.append(cnt)
 
-    import time as _t
-    payload = {"generated": _t.strftime("%m/%d %H:%M"), "days": days_meta, "summary": summary, "data": out}
+    now = datetime.now(timezone(timedelta(hours=8)))
+    payload = {"generated": now.strftime("%m/%d %H:%M"), "generated_date": now.date().isoformat(), "days": days_meta, "summary": summary, "data": out}
     p = os.path.join(DATA, "ride-scores.js")
     with open(p, "w", encoding="utf-8") as f:
         f.write("window.RIDE_SCORES=")

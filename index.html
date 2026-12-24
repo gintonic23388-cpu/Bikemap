@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>赤墀路书 ver1.0</title>
+<title>赤墀路书 ver1.1</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="assets/maplibre-gl.css">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=1.1">
 </head>
 <body class="is-loading">
 
@@ -14,11 +14,12 @@
 <div id="labelLayer"><div id="originPin" class="pin"><i></i><b></b></div></div>
 
 <header class="brand">
-  <h1><em></em>赤墀路书<sup>ver1.0</sup></h1>
+  <h1><em></em>赤墀路书<sup>ver1.1</sup></h1>
   <p class="sign" id="sign" contenteditable="true" spellcheck="false" data-ph="点这里写一句个性签名…"></p>
 </header>
 
-<aside class="panel">
+<aside class="panel" data-sheet="mid">
+  <button type="button" class="sheet-handle" id="sheetHandle" aria-label="调整地图面板"><span></span></button>
   <section class="days" id="days"></section>
   <div class="search">
     <span class="sico">⌕</span>
@@ -36,22 +37,23 @@
       <option value="400">400 km 内（直线）</option>
     </select>
   </section>
-  <div class="chips"><button class="chip" id="chipRoute"><span>★</span> 只看有优质路线</button></div>
-  <div class="listhead"><span>推荐去处</span><b id="listcount"></b></div>
+  <div class="chips"><button class="chip" id="chipRoute" aria-pressed="false"><span>★</span> 优质路线</button><button class="chip" id="chipLow" aria-pressed="false">含较差</button><button class="chip" id="shareBtn">分享</button></div>
+  <section class="weekend" id="weekend" aria-label="周末推荐"></section>
+  <div class="listhead"><span>综合推荐榜</span><b id="listcount"></b></div>
   <ol class="list" id="list"></ol>
   <div class="panel-foot">
     数据 <b>Open-Meteo</b>（ECMWF/GFS 等模式）· 边界 <b>阿里云 DataV</b> · 更新 <b id="genTime">—</b><br>
-    分数为自算指数，仅供参考，不构成气象预报 · <a class="bdlink" href="?broadcast=1" target="_blank" rel="noopener">▶ 播报模式</a>
+    地图为天气分 · 榜单为综合推荐 · 分数为自算指数，仅供参考，不构成气象预报 · <a class="bdlink" href="?broadcast=1" target="_blank" rel="noopener">▶ 播报模式</a>
   </div>
 </aside>
 
-<div class="legend">
+<div class="legend" aria-label="天气评分图例">
   <span class="item"><i class="sw" style="background:#2E7D5C"></i>极佳</span>
   <span class="item"><i class="sw" style="background:#7FAE8C"></i>很好</span>
   <span class="item"><i class="sw" style="background:#E4D0A2"></i>一般</span>
   <span class="item"><i class="sw" style="background:#DCBB9C"></i>较差</span>
   <span class="item"><i class="sw" style="background:#D2C3B9"></i>不宜</span>
-  <span class="item none"><i class="sw" style="background:#D8D2C6"></i>无数据</span>
+  <span class="item none"><i class="sw" style="background:#BCC3C0"></i>无数据</span>
   <span class="item none"><i class="starico">★</i>优质路线</span>
 </div>
 
@@ -68,7 +70,7 @@
 </aside>
 <div class="wl-mask" id="wlMask"></div>
 <div class="wl" id="wl">
-  <div class="wl-head"><b id="wlTitle">想骑清单</b><span id="wlSub"></span><button id="wlClose">×</button></div>
+  <div class="wl-head"><b id="wlTitle">想骑清单</b><span id="wlSub"></span><button type="button" id="backupBtn" title="导出想骑、已骑与补充链接">备份</button><button id="wlClose">×</button></div>
   <div class="wl-body" id="wlBody"></div>
 </div>
 <aside class="detail" id="detail"></aside>
@@ -93,6 +95,6 @@
 <script src="data/ride-routes.js"></script>
 <script src="data/ride-scores.js"></script>
 <script src="data/ride-count.js"></script>
-<script src="app.js"></script>
+<script src="app.js?v=1.1"></script>
 </body>
 </html>

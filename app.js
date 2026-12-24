@@ -14,11 +14,11 @@
     var n = cntOf(id);
     return '<i class="ct' + (n ? '' : ' zero') + '" title="自 ' + (RIDE_COUNT.since || '2026-12-15') + ' 起拿到 100 分的次数">' + n + '</i>';
   }
-  if (!GEO || !S) { document.getElementById('boot').textContent = '数据文件没有加载成功'; return; }
+  if (!GEO || !S || !S.data || !S.days || !S.days.length) { document.getElementById('boot').textContent = '数据文件没有加载成功'; return; }
 
   var META = Object.create(null);
   var SOC_ADJ = Object.create(null);
-  // 口碑微调：±4 分，直接并入总分（空数据时不生效）
+  // 口碑作为路线推荐加成，不再改变天气分。
   (function applySocial() {
     var SOCIAL = window.RIDE_SOCIAL || { byCounty: {} };
     for (var sid in SOCIAL.byCounty) {
@@ -31,15 +31,30 @@
       var adj = Math.round(Math.max(-4, Math.min(4, (sum / n - 55) / 10)));
       if (!adj) continue;
       SOC_ADJ[sid] = adj;
-      for (var dd = 0; dd < arr.length; dd++) {
-        if (arr[dd][0] > 0) arr[dd][0] = Math.max(0, Math.min(100, arr[dd][0] + adj));
-      }
+
     }
   })();
+  // v1.0 数据兼容：分数未封顶时减去路线加成；封顶时从已公布的子项近似重算。
+  function weatherScore(r) {
+    if (!r || r[0] < 0 || (r[8] === -1 && r.slice(1,8).every(function(v){return v===0;}) && r.slice(9,15).every(function(v){return v===0;}))) return -1;
+    if (Number.isFinite(r[16])) return r[16];
+    if (r[0] === 0) return 0;
+    var bonus = r[15] || 0;
+    if (!bonus || r[0] < 100) return Math.max(0,r[0]-bonus);
+    var score = .4*r[9]+.25*r[11]+.2*r[10]+.09*r[12]+.06*r[13];
+    if (r[9]<32) score*=.42+.58*r[9]/32;
+    if (r[11]<45) score*=.45+.55*r[11]/45;
+    return Math.max(100-bonus, Math.min(100, Math.round(score)));
+  }
+  function recommendScore(id,r) {
+    var wx=weatherScore(r);
+    return wx < 40 ? wx : Math.min(100, Math.max(0,Math.round(wx+(r[15]||0)+(SOC_ADJ[id]||0))));
+  }
+  function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g,function(ch){return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch];}); }
   GEO.features.forEach(function (f) {
     META[f.properties.a] = f.properties;
     var rows = S.data[f.properties.a];
-    if (rows) for (var i = 0; i < rows.length; i++) f.properties['s' + i] = rows[i][0];
+    if (rows) for (var i = 0; i < rows.length; i++) f.properties['s' + i] = weatherScore(rows[i]);
   });
   var DAYS = S.days, SC = S.data;
 
@@ -53,7 +68,8 @@
   function bandIdx(s) { var i = 0; for (var k = 0; k < TH.length; k++) if (s >= TH[k]) i = k + 1; return i; }
   function bandColor(s) { return TXT_COLORS[bandIdx(s)]; }
   function pad2(n) { return (n < 10 ? '0' : '') + n; }
-  function ymd(d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+  function bj(d) { return new Date(d.getTime() + 8*3600000); }
+  function ymd(d) { return bj(d).toISOString().slice(0,10); }
   function shortProv(n) { return String(n || '').replace(/(省|市|壮族自治区|回族自治区|维吾尔自治区|自治区|特别行政区)$/, '') || n; }
   function hav(a1, o1, a2, o2) {
     var R = 6371, r = Math.PI / 180;
@@ -70,7 +86,8 @@
     else { c.x += m.x; c.y += m.y; c.k++; }
   });
 
-  var state = { day: 0, origin: null, radius: 0, sel: null, filterRoute: false };
+  var state = { day: 0, origin: null, radius: 0, sel: null, filterRoute: false, showLow: false };
+  var shareParams = new URLSearchParams(location.search);
 
   // ---------- 日期：以「今天」为起点，丢掉已经过去的天 ----------
   var TODAY = ymd(new Date());
@@ -79,14 +96,16 @@
   var ALL_STALE = DAYS[DAYS.length - 1].date < TODAY;
 
   (function initDay() {
-    var h = new Date().getHours();
+    var h = bj(new Date()).getUTCHours();
     state.day = START;
     if (h >= 17 && START + 1 < DAYS.length) state.day = START + 1;
+    var requested = DAYS.findIndex(function(d,i){return i>=START && d.date===shareParams.get('day');});
+    if (requested>=0) state.day=requested;
   })();
 
   function dayDiff(i) {
-    var a = new Date(DAYS[i].date + 'T00:00:00');
-    var b = new Date(TODAY + 'T00:00:00');
+    var a = new Date(DAYS[i].date + 'T00:00:00Z');
+    var b = new Date(TODAY + 'T00:00:00Z');
     return Math.round((a - b) / 864e5);
   }
   function dayLabel(i) {
@@ -113,14 +132,15 @@
 
   function isMobile() { return window.innerWidth <= 820; }
   function isLandscapePhone() { return window.innerHeight <= 520 && window.innerWidth > window.innerHeight; }
+  function mobilePad() {var p=document.querySelector('.panel'); return Math.min(Math.round(window.innerHeight*.65),Math.round((p?p.getBoundingClientRect().height:window.innerHeight*.48)+12));}
   function fitPad() {
     if (isLandscapePhone()) return { top: 14, bottom: 14, left: 306, right: 14 };
-    if (isMobile()) return { top: 82, bottom: Math.round(window.innerHeight * 0.58), left: 14, right: 14 };
+    if (isMobile()) return { top: 82, bottom: mobilePad(), left: 14, right: 14 };
     return { top: 66, bottom: 40, left: 408, right: 390 };
   }
   function flyPad() {
     if (isLandscapePhone()) return { top: 14, bottom: 14, left: 16, right: 342 };
-    if (isMobile()) return { top: 70, bottom: Math.round(window.innerHeight * 0.58), left: 16, right: 16 };
+    if (isMobile()) return { top: 70, bottom: mobilePad(), left: 16, right: 16 };
     return { left: 400, right: 470 };
   }
 
@@ -166,7 +186,7 @@
 
   function fillExpr(d) {    var k = 's' + d;
     return ['case',
-      ['<', ['coalesce', ['get', k], -1], 0], '#DCD5C6',
+      ['<', ['coalesce', ['get', k], -1], 0], '#BCC3C0',
       ['step', ['coalesce', ['get', k], 0],
         MAP_COLORS[0], 40, MAP_COLORS[1], 55, MAP_COLORS[2], 68, MAP_COLORS[3], 80, MAP_COLORS[4]]
     ];
@@ -229,6 +249,8 @@
     map.fitBounds([[73.2, 17.6], [135.4, 53.9]], { padding: fitPad(), duration: 0 });
 
     buildLabels();
+    if (state.origin) setOrigin(state.origin);
+    if (!BD.on && shareParams.get('county') && META[shareParams.get('county')]) select(shareParams.get('county'),true);
     if (BD.on) setTimeout(bdStart, 900);
     document.getElementById('boot').classList.add('off');
     document.body.classList.remove('is-loading');
@@ -305,7 +327,7 @@
   var daysEl = document.getElementById('days');
   function bestOf(d) {
     var best = -1, who = null;
-    for (var id in SC) { var r = SC[id][d]; if (r && r[0] > best) { best = r[0]; who = id; } }
+    for (var id in SC) { var r = SC[id][d], w=weatherScore(r); if (!/0000$/.test(id) && w>best) { best=w; who=id; } }
     return { s: best, id: who };
   }
   function renderDays() {
@@ -314,7 +336,7 @@
     var html = '';
     for (var i = START; i < DAYS.length; i++) {
       var b = bestOf(i);
-      html += '<button class="day' + (i === state.day ? ' on' : '') + '" data-i="' + i + '">' +
+      html += '<button class="day' + (i === state.day ? ' on' : '') + '" aria-pressed="' + (i === state.day) + '" data-i="' + i + '">' +
         '<span class="w">' + dayLabel(i) + '</span>' +
         '<span class="d">' + dayDate(i) + '</span>' +
         '<span class="bar" style="background:' + (b.s >= 0 ? MAP_COLORS[bandIdx(b.s)] : '#DCD5C6') + '"></span>' +
@@ -339,56 +361,57 @@
 
   // ---------- 统计 ----------
   function renderStats() {
-    var sm = S.summary[state.day] || {};
-    var good = (sm['极佳'] || 0) + (sm['很好'] || 0);
-    var best = bestOf(state.day);
-    var who = best.id ? META[best.id] : null;
-    var genMD = (S.generated || '').split(' ')[0];
-    var nowMD = (new Date().getMonth() + 1) + '/' + new Date().getDate();
-    var staleGen = genMD && genMD !== nowMD;
+    var res=currentRows(), good=res.allRows.filter(function(x){return x.wx>=68;});
+    var great=good.filter(function(x){return x.wx>=80;}).length;
+    var best=res.allRows.slice().sort(function(a,b){return b.wx-a.wx;})[0];
+    var freshDate=S.generated_date || DAYS[0].date;
+    var who=best && best.m;
+    var scope=state.origin && state.radius ? esc(state.origin.name)+' '+state.radius+' km 内' : '全国';
     document.getElementById('stats').innerHTML =
-      '<b>' + good + '</b> 个区县适合骑游' +
-      '<div class="stats-sub"><span>极佳 ' + (sm['极佳'] || 0) + '</span><span>很好 ' + (sm['很好'] || 0) + '</span>' +
-      (who ? '<span>最佳 ' + best.s + ' 分 · ' + shortProv(who.p) + ' ' + who.n + '</span>' : '') + '</div>' +
-      (good === 0 ? '<div class="stats-warn">这天全国都不太适合骑游，榜单只是相对最好的去处</div>' : '') +
-      (staleGen && !ALL_STALE ? '<div class="stats-warn">数据更新于 ' + S.generated + '，今天的预报还没到</div>' : '') +
-      (ALL_STALE ? '<div class="stats-warn">数据停留在 ' + DAYS[DAYS.length - 1].date + '，请重新抓取天气</div>' : '');
+      '<b>'+good.length+'</b> '+scope+'区县天气适宜' +
+      '<div class="stats-sub"><span>极佳 '+great+'</span><span>很好 '+(good.length-great)+'</span>'+
+      (who? '<span>天气最佳 '+Math.round(best.wx)+' 分 · '+shortProv(who.p)+' '+who.n+'</span>':'')+'</div>'+
+      (good.length===0? '<div class="stats-warn">当前范围没有天气优秀的去处，可换一天或扩大范围。</div>':'')+
+      (freshDate<TODAY && !ALL_STALE?'<div class="stats-warn">沿用 '+esc(S.generated)+' 的预报，请出发前复核。</div>':'')+
+      (ALL_STALE?'<div class="stats-warn">预报已过期（'+DAYS[DAYS.length-1].date+'），不可作为出发依据。</div>':'');
+    renderWeekend();
   }
 
   // ---------- 榜单 ----------
   var listEl = document.getElementById('list');
-  function currentRows() {
-    var d = state.day, o = state.origin, rad = state.radius;
+  function currentRows(day, ignoreLow) {
+    var d = day == null ? state.day : day, o = state.origin, rad = state.radius;
     var arr = [];
     for (var id in SC) {
       var m = META[id]; if (!m) continue;
       if (/0000$/.test(id)) continue; // 省级伪区县不进榜单
       if (state.filterRoute && !ROUTES.byCounty[id]) continue;
-      var r = SC[id][d]; if (!r) continue;
+      var r = SC[id][d], wx=weatherScore(r); if (wx<0) continue;
       var dist = o ? hav(o.lat, o.lon, m.y, m.x) : null;
       if (o && rad && dist > rad) continue;
-      arr.push({ id: id, m: m, r: r, dist: dist });
+      arr.push({ id: id, m: m, r: r, dist: dist, wx:wx, rec:recommendScore(id,r) });
     }
     arr.sort(function (a, b) {
-      if (b.r[0] !== a.r[0]) return b.r[0] - a.r[0];
+      if (b.rec !== a.rec) return b.rec - a.rec;
       return (a.dist || 0) - (b.dist || 0);
     });
     var out = [], seen = {}, good = 0;
-    for (var g = 0; g < arr.length; g++) if (arr[g].r[0] >= 55) good++;
+    for (var g = 0; g < arr.length; g++) if (arr[g].wx >= 55) good++;
     for (var i = 0; i < arr.length; i++) {
       var it = arr[i];
+      if (!ignoreLow && !state.showLow && it.wx<55) continue;
       if (!o) { var p = it.m.p; if ((seen[p] || 0) >= 2) continue; seen[p] = (seen[p] || 0) + 1; }
       out.push(it);
       if (out.length >= 50) break;
     }
-    return { all: arr.length, good: good, rows: out };
+    return { all: arr.length, good: good, rows: out, allRows: arr };
   }
 
   function renderList() {
     var res = currentRows();
-    document.getElementById('listcount').textContent = '可考虑 ' + res.good + ' 个';
+    document.getElementById('listcount').textContent = '天气≥55分：' + res.good + ' 个';
     if (!res.rows.length) {
-      listEl.innerHTML = '<li class="empty">这个范围内没有合适的去处<br>试试放宽距离或换一天</li>';
+      listEl.innerHTML = '<li class="empty">这个范围内没有天气≥55分的去处<br>可换一天、扩大范围或切换「含较差」</li>';
       return;
     }
     var html = '';
@@ -397,13 +420,13 @@
       var sub = shortProv(m.p);
       if (m.c && m.c !== m.n) sub += ' · ' + m.c;
       if (it.dist != null) sub += ' · ' + Math.round(it.dist) + ' km';
-      sub += ' · ' + Math.round(r[3]) + '° · 阵风' + r[4].toFixed(0);
-      html += '<li class="row' + (state.sel === it.id ? ' on' : '') + '" data-id="' + it.id + '">' +
+      sub += ' · ' + Math.round(r[3]) + '°C · 阵风 ' + r[4].toFixed(0)+' m/s';
+      html += '<li class="row' + (state.sel === it.id ? ' on' : '') + '" tabindex="0" role="button" data-id="' + it.id + '">' +
         '<span class="rank">' + (i + 1) + '</span>' +
         '<span class="body"><span class="nm">' +
         (ROUTES.byCounty[it.id] ? '<i class="star">★</i>' : '') + m.n + ctHtml(it.id) +
         '</span><span class="pl">' + sub + '</span></span>' +
-        '<span class="score" style="color:' + bandColor(r[0]) + '"><b>' + r[0] + '</b><i>' + BAND_NAMES[bandIdx(r[0])] + '</i></span>' +
+        '<span class="score" style="color:' + bandColor(it.wx) + '"><b>' + it.rec + '</b><i>天气 '+Math.round(it.wx)+' · ' + BAND_NAMES[bandIdx(it.wx)] + '</i></span>' +
         '</li>';
     }
     listEl.innerHTML = html;
@@ -416,6 +439,26 @@
     select(row.dataset.id, true);
   });
 
+  listEl.addEventListener('keydown',function(e){if((e.key==='Enter'||e.key===' ')&&e.target.matches('.row')){e.preventDefault();select(e.target.dataset.id,true);}});
+  var lowBtn=document.getElementById('chipLow');
+  lowBtn.addEventListener('click',function(){state.showLow=!state.showLow;lowBtn.classList.toggle('on',state.showLow);lowBtn.setAttribute('aria-pressed',state.showLow);renderList();});
+  function renderWeekend(){
+    var wrap=document.getElementById('weekend'); if(!wrap)return;
+    var ids=[];
+    for(var i=START;i<DAYS.length;i++){if(DAYS[i].wd===5||DAYS[i].wd===6){if(ids.length&&i>ids[0]+1)break;ids.push(i);}}
+    var html='<div class="weekend-head"><b>周末去哪骑</b><span>'+ (state.origin&&state.radius?esc(state.origin.name)+' · '+state.radius+'km 内':'全国 · 按天气和路线推荐')+'</span></div>';
+    if(ALL_STALE||!ids.length){wrap.innerHTML=html+'<p>暂无有效周末预报</p>';return;}
+    ids.forEach(function(d){
+      var candidates=currentRows(d,true).allRows.filter(function(x){return x.wx>=55;});
+      var top=candidates.find(function(x){return ROUTES.byCounty[x.id];}) || candidates[0];
+      html+='<button class="weekend-row" data-day="'+d+'"'+(top?' data-county="'+top.id+'"':'')+'><span>'+DAYS[d].label+' '+dayDate(d)+'</span>'+
+      (top?'<strong>'+esc(top.m.c&&top.m.c!==top.m.n?top.m.c+' · '+top.m.n:top.m.n)+'</strong><small>'+ (top.dist!=null?Math.round(top.dist)+' km · ':'')+'天气 '+Math.round(top.wx)+' · 推荐 '+top.rec+'</small>':'<strong>暂不推荐</strong><small>天气不足55分</small>')+'</button>';
+    });
+    wrap.innerHTML=html;
+  }
+  document.getElementById('weekend').addEventListener('click',function(e){
+    var b=e.target.closest('[data-day]');if(!b)return; state.day=+b.dataset.day;onDayChange();if(b.dataset.county)select(b.dataset.county,true);
+  });
   // ---------- 位置 ----------
   var locInput = document.getElementById('loc');
   var cityList = document.getElementById('citylist');
@@ -437,23 +480,27 @@
   locInput.addEventListener('change', function () {
     var o = resolveCity(locInput.value);
     state.origin = o;
+    locInput.setCustomValidity(!o && locInput.value.trim()?'请选择列表中的城市':'');
+    if(o)locInput.value=o.name;
     setOrigin(o);
-    renderList();
+    renderStats();renderList();
   });
   document.getElementById('radius').addEventListener('change', function (e) {
     state.radius = +e.target.value;
     updateRing();
-    renderList();
+    renderStats();renderList();
   });
   var chipRoute = document.getElementById('chipRoute');
   if (chipRoute) chipRoute.addEventListener('click', function () {
     state.filterRoute = !state.filterRoute;
     chipRoute.classList.toggle('on', state.filterRoute);
-    renderList();
+    chipRoute.setAttribute('aria-pressed',state.filterRoute);
+    renderStats();renderList();
   });
 
   // ---------- 选中 ----------
   function select(id, fly) {
+    if(!META[id])return;
     if (state.sel && state.sel !== id) {
       map.setFeatureState({ source: 'county', id: state.sel }, { sel: false });
     }
@@ -472,7 +519,7 @@
   var detailEl = document.getElementById('detail');
 
   function reasonOf(r) {
-    var score = r[0], tmax = r[1], gust = r[4], prob = r[7], aqi = r[8], code = r[14], tapp = r[3];
+    var score = weatherScore(r), tmax = r[1], gust = r[4], prob = r[7], aqi = r[8], code = r[14], tapp = r[3];
     var c = r[9], w = r[10], rn = r[11], a = r[12], o = r[13];
     var bad = [];
     if (code >= 95) bad.push('有雷阵雨');
@@ -537,8 +584,8 @@
     if (open) {
       h += '<div class="rt-extra on">';
       for (var j = 0; j < links.length; j++) {
-        h += '<div class="xrow"><a class="xlink" href="' + links[j].url + '" target="_blank" rel="noopener">' +
-          (links[j].t || links[j].url) + '</a><span class="xdom">' + domainOf(links[j].url) + '</span>' +
+        h += '<div class="xrow"><a class="xlink" href="' + esc(links[j].url) + '" target="_blank" rel="noopener">' +
+          esc(links[j].t || links[j].url) + '</a><span class="xdom">' + domainOf(links[j].url) + '</span>' +
           '<button class="del" data-i="' + i + '" data-j="' + j + '" title="删除">×</button></div>';
       }
       h += '<form class="xform" data-i="' + i + '">' +
@@ -681,15 +728,17 @@
   });
 
   function renderDetail() {
-    var id = state.sel, m = META[id], r = SC[id][state.day];
-    if (!m || !r) return;
-    var band = bandIdx(r[0]);
+    var id = state.sel, m = META[id], r = SC[id] && SC[id][state.day];
+    if (!m) return;
+    var wx=weatherScore(r);
+    if(wx<0){detailEl.innerHTML='<div class="dt-top"><b>'+esc(m.n)+'</b><button class="dt-close" id="dtClose">×</button></div><div class="reason">这一区县当天暂无完整天气数据，请换一天。</div>';detailEl.classList.add('on');document.body.classList.add('detail-open');document.getElementById('dtClose').onclick=closeDetail;return;}
+    var band = bandIdx(wx);
     var sub = shortProv(m.p);
     if (m.c && m.c !== m.n) sub += ' · ' + m.c;
 
     var wks = '';
     for (var i = START; i < DAYS.length; i++) {
-      var rr = SC[id][i], sc = rr ? rr[0] : -1;
+      var rr = SC[id][i], sc = weatherScore(rr);
       wks += '<button class="wk' + (i === state.day ? ' on' : '') + '" data-d="' + i + '">' +
         '<span class="w">' + dayLabel(i) + '</span>' +
         '<span class="s" style="color:' + (sc >= 0 ? bandColor(sc) : '#AAA') + '">' + (sc >= 0 ? sc : '–') + '</span></button>';
@@ -724,16 +773,18 @@
     }
     var addParts = [];
     if (bonus) addParts.push('路线 +' + bonus);
-    if (socAdj) addParts.push('骑友口碑 +' + socAdj);
+    if (socAdj) addParts.push('骑友口碑 '+(socAdj>0?'+':'')+socAdj);
     var _st = detailEl.scrollTop;
     detailEl.innerHTML =
       '<div class="dt-top"><div><div class="dt-name">' + m.n + '</div><div class="dt-sub">' + sub + ' · ' + dayLabel(state.day) + ' ' + dayDate(state.day) + '</div></div>' +
       '<button class="dt-close" id="dtClose">×</button></div>' +
-      '<div class="dt-scoreline"><span class="dt-num" style="color:' + bandColor(r[0]) + '">' + r[0] + '</span>' +
+      '<div class="dt-scoreline"><span class="dt-num" style="color:' + bandColor(wx) + '">' + Math.round(wx) + '</span><span class="score-label">天气分</span>' +
       '<span class="dt-band" style="background:' + TXT_COLORS[band] + '">' + BAND_NAMES[band] + '</span>' +
       '<span class="dt-dayhint">' + (WMO[r[14]] || '—') + '</span></div>' +
       '<div class="reason">' + reasonOf(r) + '</div>' +
-      (addParts.length ? '<div class="bonusline">★ 含' + addParts.join(' · ') + '（已计入总分）</div>' : '') +
+      '<div class="rec-card"><span>综合推荐 <b>'+recommendScore(id,r)+'</b></span><span>路线吸引力 '+(bonus? '+'+bonus:'暂无加成')+(socAdj?' · 口碑 '+(socAdj>0?'+':'')+socAdj:'')+'</span></div>'+
+      (wx<40 && addParts.length?'<div class="bonusline">天气较差，路线不提升推荐分</div>':'')+
+      '<div class="ride-window" id="rideWindow"><b>最佳骑行时间窗</b><p>正在分析逐小时体感、风雨…</p></div>'+
       (rt ? '<div class="sec-title">优质骑行路线</div><div class="routes">' + rtHtml + '</div>' : '') +
       (socList ? '<div class="sec-title">骑友实拍 · ' + socList[0].src + '</div><div class="routes">' + socHtml + '</div>' : '') +
       '<div class="sec-title">评分构成</div>' +
@@ -744,10 +795,10 @@
       mcell('气温', r[2] + '° ~ ' + r[1] + '°') +
       mcell('体感', r[3] + '°') +
       mcell('天气', WMO[r[14]] || '—') +
-      mcell('风', r[5].toFixed(0) + ' <small>/ 阵风 ' + r[4].toFixed(0) + '</small>') +
+      mcell('风', r[5].toFixed(0) + ' <small>/ 阵风 ' + r[4].toFixed(0) + ' m/s</small>') +
       mcell('降水', r[6] + ' <small>mm · ' + r[7] + '%</small>') +
-      mcell('空气', aqi >= 0 ? 'AQI ' + aqi : '未知') +
-      mcell('满分次数', cntOf(id) + ' <small>次</small>') +
+      mcell('空气', aqi >= 0 ? '欧洲 AQI ' + aqi : '缺数据') +
+      mcell('历史综合满分', cntOf(id) + ' <small>次 · '+esc(RIDE_COUNT.since)+' 起</small>') +
       '</div>' +
       '<div class="sec-title">逐小时（6–21 时）</div>' +
       '<div class="chartbox" id="chartbox"><div class="chart-fail">正在取小时数据…</div></div>';
@@ -777,36 +828,59 @@
   }
 
   // ---------- 小时曲线 ----------
-  var HCACHE = {};
+  var HCACHE = {}, chartToken=0;
   function ensureHourly(m) {
-    if (HCACHE[m.a]) return HCACHE[m.a];
-    var url = 'https://api.open-meteo.com/v1/forecast?latitude=' + m.y + '&longitude=' + m.x +
-      '&hourly=temperature_2m,precipitation&forecast_days=8&wind_speed_unit=ms&timezone=Asia%2FShanghai';
-    HCACHE[m.a] = fetch(url).then(function (r) { return r.json(); }).then(function (j) { return j.hourly; })
-      .catch(function () { return null; });
-    return HCACHE[m.a];
+    var cached=HCACHE[m.a];
+    if(cached && Date.now()-cached.at<30*60000)return cached.promise;
+    var url='https://api.open-meteo.com/v1/forecast?latitude='+m.y+'&longitude='+m.x+
+      '&hourly=temperature_2m,apparent_temperature,precipitation,precipitation_probability,wind_speed_10m,wind_gusts_10m,weather_code&forecast_days=8&wind_speed_unit=ms&timezone=Asia%2FShanghai';
+    var promise=fetch(url).then(function(r){if(!r.ok)throw Error('HTTP '+r.status);return r.json();}).then(function(j){if(!j.hourly||!j.hourly.time)throw Error('no hourly data');return j.hourly;})
+      .catch(function(){delete HCACHE[m.a];return null;});
+    HCACHE[m.a]={at:Date.now(),promise:promise};return promise;
   }
-
-  function loadChart(m, day) {
-    var box = document.getElementById('chartbox');
-    ensureHourly(m).then(function (h) {
-      box = document.getElementById('chartbox');
-      if (!box) return;
-      if (!h || !h.temperature_2m) { box.innerHTML = '<div class="chart-fail">小时数据暂时取不到，稍后再试</div>'; return; }
-      box.innerHTML = chartSVG(h, day);
-    });
+  function hoursFor(h,date){
+    var fields=['temperature_2m','apparent_temperature','precipitation','precipitation_probability','wind_speed_10m','wind_gusts_10m','weather_code'];
+    return (h.time||[]).map(function(t,i){var row={time:t,hour:+t.slice(11,13)};fields.forEach(function(f){row[f]=h[f]&&h[f][i];});return row;})
+      .filter(function(r){return r.time.slice(0,10)===date && r.hour>=6&&r.hour<=21;});
   }
-
-  function chartSVG(h, day) {
-    var N = 16, START = 6;
-    var base = day * 24;
-    var temps = [], precs = [], labels = [];
-    for (var i = 0; i < N; i++) {
-      var k = base + START + i;
-      temps.push(h.temperature_2m[k]);
-      precs.push(h.precipitation[k] || 0);
-      labels.push(START + i);
+  function bestWindow(hours,date,wx){
+    if(ALL_STALE||wx===0)return null;
+    var nowHour=date===TODAY?bj(new Date()).getUTCHours()+1:0, best=null;
+    function safe(h){
+      return ['apparent_temperature','precipitation','precipitation_probability','wind_speed_10m','wind_gusts_10m','weather_code'].every(function(k){return Number.isFinite(h[k]);})&&
+        h.apparent_temperature>=6&&h.apparent_temperature<=32&&h.precipitation<=.2&&h.precipitation_probability<=45&&h.wind_speed_10m<7&&h.wind_gusts_10m<12&&h.weather_code<=3;
     }
+    for(var len=2;len<=4;len++)for(var i=0;i+len<=hours.length;i++){
+      var seg=hours.slice(i,i+len);
+      if(seg[0].hour<Math.max(7,nowHour)||seg[len-1].hour>=18||!seg.every(function(h,j){return safe(h)&&h.hour===seg[0].hour+j;}))continue;
+      var score=seg.reduce(function(a,h){return a+100-Math.abs(h.apparent_temperature-19)*4-h.wind_gusts_10m*2-h.precipitation_probability*.25;},0)/len+len*3;
+      if(!best||score>best.score)best={score:score,seg:seg};
+    }
+    return best;
+  }
+  function windowHtml(hours,date,wx,aq){
+    if(ALL_STALE)return '<b>最佳骑行时间窗</b><p>日预报已过期，请等待更新。</p>';
+    if(wx===0)return '<b>最佳骑行时间窗</b><p>当天日尺度存在否决条件，不建议专程骑游。</p>';
+    var best=bestWindow(hours,date,wx);
+    if(!best)return '<b>最佳骑行时间窗</b><p>暂无连续 2 小时的合适天气，或数据不足。</p>';
+    var seg=best.seg, h0=seg[0], h1=seg[seg.length-1], temps=seg.map(function(h){return h.apparent_temperature;});
+    return '<b>最佳骑行时间窗</b><strong>'+pad2(h0.hour)+':00–'+pad2(h1.hour+1)+':00</strong><p>体感 '+Math.round(Math.min.apply(null,temps))+'～'+Math.round(Math.max.apply(null,temps))+'°C · 阵风 ≤'+Math.round(Math.max.apply(null,seg.map(function(h){return h.wind_gusts_10m;})))+' m/s · 降水概率 ≤'+Math.max.apply(null,seg.map(function(h){return h.precipitation_probability;}))+'%</p><small>仅是区县中心逐小时模型推算；不保证沿途条件。'+(aq<0?'空气质量缺数据。':aq>=60?'当天空气质量需额外关注。':'')+'</small>';
+  }
+  function loadChart(m, day) {
+    var box=document.getElementById('chartbox'), win=document.getElementById('rideWindow'), token=++chartToken, date=DAYS[day].date;
+    function fail(){box.innerHTML='<div class="chart-fail">该日小时数据暂不可用 <button id="chartRetry">重试</button></div>';if(win)win.innerHTML='<b>最佳骑行时间窗</b><p>小时数据不可用，暂无建议。</p>';var retry=document.getElementById('chartRetry');if(retry)retry.onclick=function(){delete HCACHE[m.a];loadChart(m,day);};}
+    ensureHourly(m).then(function(h){
+      if(token!==chartToken||state.sel!==m.a||state.day!==day||!box||!box.isConnected)return;
+      if(!h){fail();return;}
+      var hours=hoursFor(h,date);
+      if(hours.length!==16||!hours.every(function(r,i){return r.hour===6+i&&Number.isFinite(r.temperature_2m)&&Number.isFinite(r.precipitation); })){fail();return;}
+      box.innerHTML=chartSVG(hours);var r=SC[m.a][day];
+      if(win)win.innerHTML=windowHtml(hours,date,weatherScore(r),r[8]);
+    }).catch(function(){if(token===chartToken&&box&&box.isConnected)fail();});
+  }
+  function chartSVG(hours) {
+    var N=hours.length;
+    var temps=hours.map(function(h){return h.temperature_2m;}),precs=hours.map(function(h){return h.precipitation;}),labels=hours.map(function(h){return h.hour;});
     var W = 330, H = 142, PL = 10, PR = 12, PT = 14, PB = 40;
     var plotB = H - PB;
     var tmin = Math.min.apply(null, temps), tmax = Math.max.apply(null, temps);
@@ -881,9 +955,9 @@
     raf = requestAnimationFrame(function () {
       raf = 0;
       if (!lastEvt) return;
-      var m = META[id], r = SC[id][state.day];
-      if (!m || !r) return;
-      tipEl.innerHTML = '<b>' + m.n + '</b><span class="s" style="color:' + TIP_COLORS[bandIdx(r[0])] + '">' + r[0] + ' · ' + BAND_NAMES[bandIdx(r[0])] + '</span>';
+      var m = META[id], r = SC[id] && SC[id][state.day], wx=weatherScore(r);
+      if (!m) return;
+      tipEl.innerHTML = '<b>' + m.n + '</b><span class="s" style="color:' + TIP_COLORS[bandIdx(wx)] + '">' + (wx<0?'无数据':Math.round(wx)+' · '+BAND_NAMES[bandIdx(wx)]) + '</span>';
       tipEl.style.left = lastEvt.originalEvent.clientX + 'px';
       tipEl.style.top = lastEvt.originalEvent.clientY + 'px';
       tipEl.classList.add('on');
@@ -1011,7 +1085,7 @@
       else if (it.text.indexOf(q) >= 0) rank = 3;
       if (rank < 0) continue;
       var row = SC[it.id] && SC[it.id][state.day];
-      out.push({ it: it, rank: rank, score: row ? row[0] : -1 });
+      out.push({ it: it, rank: rank, score: weatherScore(row) });
     }
     out.sort(function (a, b) { return a.rank - b.rank || b.score - a.score; });
     var seen = {}, res = [];
@@ -1030,7 +1104,7 @@
     if (!q) { sugEl.className = 'sug'; sugEl.innerHTML = ''; return; }
     if (!list.length) {
       sugEl.className = 'sug on';
-      sugEl.innerHTML = '<div class="sug-empty">没找到「' + q + '」，试试区县名或景点名</div>';
+      sugEl.innerHTML = '<div class="sug-empty">没找到「' + esc(q) + '」，试试区县名或景点名</div>';
       return;
     }
     var html = '';
@@ -1088,14 +1162,13 @@
     for (var id in SC) {
       if (/0000$/.test(id)) continue;
       var m = META[id]; if (!m) continue;
-      var r = SC[id][day]; if (!r) continue;
-      var s = r[0];
-      rows.push({ id: id, m: m, r: r });
+      var r = SC[id][day], s=weatherScore(r); if(s<0)continue;
+      rows.push({ id: id, m: m, r: r, wx:s });
       if (s >= 80) great++;
       if (s >= 68) { good++; var p = shortProv(m.p); cntProv[p] = (cntProv[p] || 0) + 1; }
       if (s < 40) bad++;
     }
-    rows.sort(function (a, b) { return b.r[0] - a.r[0]; });
+    rows.sort(function (a, b) { return b.wx - a.wx; });
     var prov = Object.keys(cntProv).map(function (p) { return { p: p, n: cntProv[p] }; })
       .sort(function (a, b) { return b.n - a.n; });
     return { rows: rows, good: good, great: great, bad: bad, prov: prov };
@@ -1123,7 +1196,7 @@
     var BDPAD = { top: 70, bottom: BD.noCap ? 70 : 210, left: 70, right: 70 };
 
     out.push({
-      cap: '今天是 ' + ds[1] + ' 月 ' + ds[2] + ' 日，' + DAYS[d0].label + '。全国 2800 多个区县里，有 <b>' + A.good + '</b> 个适合骑游，其中极佳 ' + A.great + ' 个',
+      cap: '预报日期 ' + ds[1] + ' 月 ' + ds[2] + ' 日，' + DAYS[d0].label + '。全国 2800 多个区县里，有 <b>' + A.good + '</b> 个适合骑游，其中极佳 ' + A.great + ' 个',
       dur: 7500,
       run: function () {
         state.day = d0; onDayChange();
@@ -1144,7 +1217,7 @@
         var names = rowsP.slice(0, 5).map(function (o) { return o.m.n; }).join('、');
         var topRow = rowsP[0];
         out.push({
-          cap: names + ' 等地适宜度达到 <b>' + topRow.r[0] + '</b> 分，体感约 ' + Math.round(topRow.r[3]) + '°，阵风 ' + Math.round(topRow.r[4]) + ' 米每秒',
+          cap: names + ' 等地适宜度达到 <b>' + Math.round(topRow.wx) + '</b> 分，体感约 ' + Math.round(topRow.r[3]) + '°，阵风 ' + Math.round(topRow.r[4]) + ' 米每秒',
           dur: 8500,
           run: function () {
             map.flyTo({ center: [topRow.m.x, topRow.m.y], zoom: 6.2, duration: 2000, padding: BDPAD });
@@ -1155,7 +1228,7 @@
     }
 
     out.push({
-      cap: '北方和中东部大部分地区不适宜骑行，' + A.bad + ' 个区县气温偏低，出门注意保暖',
+      cap: '全国有 ' + A.bad + ' 个区县天气评分低于 40，请综合关注风雨和温度',
       dur: 7500,
       run: function () {
         bdSelect(null);
@@ -1334,6 +1407,28 @@
   }
   window.addEventListener('resize', layoutRank);
 
+  // ---------- 分享 / 清单备份 / 手机抽屉 ----------
+  document.getElementById('shareBtn').addEventListener('click',function(){
+    var u=new URL(location.href);u.search='';u.searchParams.set('v','1.1');u.searchParams.set('day',DAYS[state.day].date);
+    if(state.sel)u.searchParams.set('county',state.sel);
+    if(state.origin){u.searchParams.set('origin',state.origin.name);u.searchParams.set('radius',state.radius);}
+    if(state.filterRoute)u.searchParams.set('routes','1');
+    var b=this;
+    if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(u.href).then(function(){b.textContent='已复制';setTimeout(function(){b.textContent='分享';},1700);}).catch(function(){window.prompt('复制这个链接',u.href);});
+    else window.prompt('复制这个链接',u.href);
+  });
+  document.getElementById('backupBtn').addEventListener('click',function(){
+    var a=document.createElement('a'),blob=new Blob([JSON.stringify({version:1,wish:WISH,done:DONE,links:LINKS},null,2)],{type:'application/json'}),u=URL.createObjectURL(blob);
+    a.href=u;a.download='赤墀路书-清单备份-'+TODAY+'.json';a.click();setTimeout(function(){URL.revokeObjectURL(u);},2000);
+  });
+  var handle=document.getElementById('sheetHandle'), panel=document.querySelector('.panel'), levels=['peek','mid','full'], level=1, startY=null;
+  function setSheet(n){level=Math.max(0,Math.min(2,n));panel.dataset.sheet=levels[level];handle.setAttribute('aria-label','地图面板：'+['收起','半屏','展开'][level]+'，点击切换');}
+  handle.addEventListener('click',function(){if(handle.dataset.dragged==='1'){handle.dataset.dragged='0';return;}setSheet((level+1)%3);});
+  handle.addEventListener('pointerdown',function(e){startY=e.clientY;handle.dataset.dragged='0';if(handle.setPointerCapture)handle.setPointerCapture(e.pointerId);});
+  handle.addEventListener('pointerup',function(e){if(startY==null)return;var dy=e.clientY-startY;startY=null;if(Math.abs(dy)>30){handle.dataset.dragged='1';setSheet(level+(dy<0?1:-1));}});
+  handle.addEventListener('pointercancel',function(){startY=null;});setSheet(1);
+  var from=shareParams.get('origin');if(from){state.origin=resolveCity(from);if(state.origin){locInput.value=state.origin.name;var rad=+shareParams.get('radius');if([0,100,200,400].indexOf(rad)>=0)state.radius=rad;document.getElementById('radius').value=state.radius;}}
+  if(shareParams.get('routes')==='1'){state.filterRoute=true;chipRoute.classList.add('on');chipRoute.setAttribute('aria-pressed','true');}
   // ---------- 启动 ----------
   window.__select = select;
   updateWishBtn();
