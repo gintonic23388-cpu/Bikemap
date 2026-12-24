@@ -528,3 +528,40 @@ body.bd-recording .bd-rec{display:none}
   .detail .metrics{font-size:12px}
   .wl,.zj-dr{padding-bottom:env(safe-area-inset-bottom,0px)}
 }
+
+/* ver1.2 — 免费云图：独立于骑行评分和日期选择。 */
+.layer-bar{position:fixed;top:20px;right:64px;z-index:22;width:min(390px,calc(100vw - 440px));background:rgba(255,255,255,.92);color:var(--ink);border:1px solid rgba(255,255,255,.8);border-radius:15px;box-shadow:var(--shadow);backdrop-filter:blur(14px);overflow:hidden}
+.layer-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;padding:5px}
+.layer-tabs button,.layer-line button,.layer-line select{border:1px solid var(--line);background:rgba(255,255,255,.65);color:var(--ink2);border-radius:10px;min-height:34px;padding:5px 8px;font-size:12px;cursor:pointer;white-space:nowrap}
+.layer-tabs button[aria-pressed=true]{color:white;background:var(--accent);border-color:var(--accent);font-weight:650}
+.layer-content{border-top:1px solid var(--line);padding:8px 12px 10px}
+.layer-content[hidden]{display:none!important}
+.layer-line{display:flex;gap:7px;align-items:center;justify-content:space-between;font-size:12px;flex-wrap:wrap}
+.layer-line select{min-width:0;flex:1}
+.layer-line span,.layer-content small{font-size:10px;color:var(--ink2);line-height:1.5}
+.layer-content a{color:var(--accent)}
+.layer-content input[type=range]{width:100%;accent-color:var(--accent);margin:7px 0 3px;display:block}
+.layer-status{font-size:11px;color:var(--ink);line-height:1.45;margin:3px 0 4px;overflow-wrap:anywhere}
+.cloud-scale{display:flex;gap:8px;align-items:center}
+.cloud-scale i{height:9px;border-radius:6px;flex:1;background:linear-gradient(90deg,#233f58,#4c748b,#9daeb5,#d6dee1,#fff);border:1px solid rgba(30,42,36,.16)}
+.local-cloud{font-size:11px;color:var(--ink2);padding:5px 2px}
+body[data-cloud-mode=sat] .legend,body[data-cloud-mode=forecast] .legend{display:none}
+body[data-cloud-mode=sat] .pvlabel{color:#fafafa;text-shadow:0 1px 3px #171b20,0 0 2px #171b20}
+body[data-cloud-mode=forecast] .pvlabel{color:#f9fafb;text-shadow:0 1px 3px #263d4a,0 0 2px #263d4a}
+body.bd-on .layer-bar{display:none!important}
+@media(min-width:821px) and (min-height:521px){
+  body[data-cloud-mode=sat] .layer-bar,body[data-cloud-mode=forecast] .layer-bar{right:390px;top:15px;width:350px}
+}
+@media(max-width:820px) and (orientation:portrait){
+  .layer-bar{left:8px;right:62px;top:59px;width:auto;border-radius:12px}
+  .layer-tabs{padding:4px;gap:4px}.layer-tabs button{font-size:11px;min-height:36px;padding:4px 3px}
+  .layer-content{padding:6px 8px 7px}.layer-line button,.layer-line select{min-height:36px;font-size:12px}
+  .layer-status{font-size:10.5px}.layer-content input[type=range]{margin:3px 0}
+  .legend{top:110px}
+  body.detail-open .layer-bar{z-index:22}
+}
+@media(orientation:landscape) and (max-height:520px){
+  .layer-bar{top:30px;right:42px;width:260px;max-width:calc(100vw - 350px)}
+  .layer-tabs button{font-size:10px;padding:4px 3px;min-height:29px}
+  .layer-content{padding:5px 8px}
+}
