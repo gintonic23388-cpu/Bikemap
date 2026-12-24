@@ -565,3 +565,30 @@ body.bd-on .layer-bar{display:none!important}
   .layer-tabs button{font-size:10px;padding:4px 3px;min-height:29px}
   .layer-content{padding:5px 8px}
 }
+
+/* ver1.201 — 一个云图入口、连续时间轴与统一彩色显示 */
+.layer-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}
+.cloud-heading{display:flex;align-items:center;gap:7px;min-height:28px;flex-wrap:wrap}
+.cloud-heading b{font-size:14px;font-variant-numeric:tabular-nums;letter-spacing:.01em}
+.cloud-bj{margin-left:auto;font-size:10px;color:var(--ink2)}
+.cloud-kind{background:#e5f4ee;color:#246e61;border:1px solid #afdcd2;padding:3px 8px;border-radius:999px;font-size:11px;font-weight:650}
+.cloud-kind[data-kind=forecast]{background:#fff1db;color:#975311;border-color:#f1c17c}
+.cloud-player{display:flex;align-items:center;gap:5px;margin-top:3px}
+.cloud-player button{min-width:32px;height:36px;flex:none;padding:4px 8px;background:#edf5f1;border:1px solid var(--line);border-radius:9px;color:var(--accent);font-size:13px;font-weight:650;cursor:pointer}
+.cloud-player button:disabled{opacity:.45;cursor:default}
+.cloud-player #cloudLatest{font-size:11px;min-width:42px}
+.cloud-player input[type=range]{width:0;min-width:40px;flex:1;height:22px;margin:0;accent-color:#2d8e91}
+.cloud-timeline-label{display:flex;justify-content:space-between;color:var(--ink2);font-size:10px;margin:4px 2px 8px}
+.cloud-scale i{background:linear-gradient(90deg,#14244b,#26509c,#179cb5,#2fbf8c,#eec442,#f57a2e)}
+body[data-cloud-mode=cloud] .legend{display:none}
+body[data-cloud-mode=cloud] .pvlabel{color:#fff;text-shadow:0 1px 3px #101d30,0 0 2px #101d30}
+body[data-cloud-mode=cloud] .brand h1{color:#fff;text-shadow:0 1px 3px #12233b}
+body[data-cloud-mode=cloud] .sign{color:#d3e7ee}
+@media(min-width:821px) and (min-height:521px){body[data-cloud-mode=cloud] .layer-bar{right:390px;top:15px;width:350px}}
+@media(max-width:820px) and (orientation:portrait){
+  .cloud-player button{height:40px;min-width:30px;padding:3px 6px}.cloud-heading b{font-size:12px}
+  .cloud-heading{gap:5px}.cloud-bj{font-size:9px}.cloud-kind{padding:2px 6px}
+}
+@media(orientation:landscape) and (max-height:520px){.cloud-player button{height:29px;min-width:27px;font-size:11px;padding:2px 4px}.cloud-heading b{font-size:12px}}
+.cloud-player #cloudTime::-webkit-slider-runnable-track{height:6px;border-radius:5px;background:linear-gradient(90deg,#2aab88 0%,#2aab88 var(--obs-end,0%),#7799bd var(--obs-end,0%),#7799bd 100%)}
+.cloud-player #cloudTime::-moz-range-track{height:6px;border-radius:5px;background:linear-gradient(90deg,#2aab88 0%,#2aab88 var(--obs-end,0%),#7799bd var(--obs-end,0%),#7799bd 100%)}

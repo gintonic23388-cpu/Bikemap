@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>赤墀路书 ver1.2</title>
+<title>赤墀路书 ver1.201</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="assets/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=1.2">
+<link rel="stylesheet" href="style.css?v=1.201">
 </head>
 <body class="is-loading">
 
@@ -14,31 +14,28 @@
 <div id="labelLayer"><div id="originPin" class="pin"><i></i><b></b></div></div>
 
 <header class="brand">
-  <h1><em></em>赤墀路书<sup>ver1.2</sup></h1>
+  <h1><em></em>赤墀路书<sup>ver1.201</sup></h1>
   <p class="sign" id="sign" contenteditable="true" spellcheck="false" data-ph="点这里写一句个性签名…"></p>
 </header>
 
 <section class="layer-bar" id="layerBar" aria-label="地图图层">
   <div class="layer-tabs" role="group" aria-label="地图显示">
     <button data-layer="score" aria-pressed="true">骑行评分</button>
-    <button data-layer="sat" aria-pressed="false">🛰 实况云图</button>
-    <button data-layer="forecast" aria-pressed="false">☁ 预报云量</button>
+    <button data-layer="cloud" aria-pressed="false">☁ 云图</button>
   </div>
-  <div class="layer-content" id="satControls" hidden>
-    <div class="layer-line">
-      <select id="satBand" aria-label="卫星观测类型"><option value="ir">红外（昼夜）</option><option value="vis">可见光（白天）</option></select>
-      <button id="satLatest">最新</button><button id="satPlay" aria-pressed="false">▶ 回放</button>
+  <div class="layer-content" id="cloudControls" hidden>
+    <div class="cloud-heading"><span id="cloudKind" class="cloud-kind">实况</span><b id="cloudTimeLabel">正在获取观测</b><span class="cloud-bj">北京时间</span></div>
+    <div class="cloud-player">
+      <button id="cloudBack" aria-label="前一帧">‹</button>
+      <button id="cloudPlay" aria-pressed="false" aria-label="播放或暂停云图">▶</button>
+      <input id="cloudTime" type="range" min="0" max="0" value="0" aria-label="云图统一时间轴" disabled>
+      <button id="cloudNext" aria-label="后一帧">›</button>
+      <button id="cloudLatest">实况</button>
     </div>
-    <input id="satTime" type="range" min="0" max="0" value="0" aria-label="卫星云图观测时刻" disabled>
-    <div id="satStatus" class="layer-status" aria-live="polite">选择实况云图以加载卫星观测。</div>
-    <small>Himawari-9 · 10 分钟观测 · <a href="https://nasa-gibs.github.io/gibs-api-docs/" target="_blank" rel="noopener">NASA GIBS</a> / JMA</small>
-  </div>
-  <div class="layer-content" id="forecastControls" hidden>
-    <div class="layer-line"><b id="forecastTime">预报云量</b><span>北京时间</span></div>
-    <input id="forecastHour" type="range" min="0" max="23" value="12" aria-label="预报小时">
-    <div class="cloud-scale"><small>少云 0%</small><i></i><small>100% 阴云</small></div>
-    <div id="forecastStatus" class="layer-status" aria-live="polite"></div>
-    <small>Open-Meteo · 2°抽样网格仅供全国趋势参考，区县详情另有逐小时云量。</small>
+    <div class="cloud-timeline-label"><span>← 实况观测</span><span>未来预报 →</span></div>
+    <div class="cloud-scale"><small id="cloudLow">相对暗</small><i></i><small id="cloudHigh">相对亮</small></div>
+    <div id="cloudStatus" class="layer-status" aria-live="polite"></div>
+    <small id="cloudSource">Himawari-9 红外伪彩 · <a href="https://nasa-gibs.github.io/gibs-api-docs/" target="_blank" rel="noopener">NASA GIBS</a> / JMA</small>
   </div>
 </section>
 <aside class="panel" data-sheet="mid">
@@ -118,7 +115,7 @@
 <script src="data/ride-routes.js"></script>
 <script src="data/ride-scores.js"></script>
 <script src="data/ride-count.js"></script>
-<script src="data/ride-cloud.js?v=1.2"></script>
-<script src="app.js?v=1.2"></script>
+<script src="data/ride-cloud.js?v=1.201"></script>
+<script src="app.js?v=1.201"></script>
 </body>
 </html>
