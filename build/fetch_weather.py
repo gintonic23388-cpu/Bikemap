@@ -8,6 +8,7 @@ Open-Meteo 免费档限制：每分钟约 600 次调用（每个坐标算一次�
 """
 import collections, json, os, sys, threading, time, urllib.request, urllib.error, random
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone, timedelta
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CACHE = os.path.join(ROOT, "build", "cache", "wx")
@@ -48,7 +49,8 @@ LIMITER = Limiter(REQ_PER_MIN)
 def fresh(path):
     """缓存只有「今天下载的」才算有效，否则第二天会一直复用昨天的预报。"""
     try:
-        return time.strftime("%Y-%m-%d", time.localtime(os.path.getmtime(path))) == time.strftime("%Y-%m-%d")
+        bj = timezone(timedelta(hours=8))
+        return datetime.fromtimestamp(os.path.getmtime(path), bj).date() == datetime.now(bj).date()
     except Exception:
         return False
 
