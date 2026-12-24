@@ -176,7 +176,23 @@ def main():
 
     now = datetime.now(timezone(timedelta(hours=8)))
     payload = {"generated": now.strftime("%m/%d %H:%M"), "generated_date": now.date().isoformat(), "days": days_meta, "summary": summary, "data": out}
+    # Cloud layer is independent: if the free API is unavailable, retain existing
+    # cloud forecast (with its original timestamp) rather than blocking daily weather.
     p = os.path.join(DATA, "ride-scores.js")
+    try:
+        from fetch_clouds import build_clouds
+        # Weather and cloud data use the same free provider's rolling quota.
+        import time
+        time.sleep(65)
+        payload["cloud"] = build_clouds()
+    except Exception as exc:
+        print("cloud forecast unavailable:", exc, flush=True)
+        try:
+            old = json.loads(open(p, encoding="utf-8").read().split("=", 1)[1].rstrip().rstrip(";"))
+            if old.get("cloud"):
+                payload["cloud"] = old["cloud"]
+        except Exception:
+            pass
     with open(p, "w", encoding="utf-8") as f:
         f.write("window.RIDE_SCORES=")
         json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
