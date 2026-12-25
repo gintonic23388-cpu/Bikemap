@@ -123,8 +123,8 @@
   // ---------- 地图 ----------
   var map = new maplibregl.Map({
     container: 'map',
-    style: { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#E7E2D6' } }] },
-    center: [104.5, 35], zoom: 3.5, minZoom: 2.6, maxZoom: 9,
+    style: { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#e6ecea' } }] },
+    center: [104.5, 35], zoom: 3.5, minZoom: 1, maxZoom: 9,
     attributionControl: false, dragRotate: false, pitchWithRotate: false, fadeDuration: 0
   });
 
@@ -132,17 +132,39 @@
 
   function isMobile() { return window.innerWidth <= 820; }
   function isLandscapePhone() { return window.innerHeight <= 520 && window.innerWidth > window.innerHeight; }
-  function mobilePad() {var p=document.querySelector('.panel'); return Math.min(Math.round(window.innerHeight*.65),Math.round((p?p.getBoundingClientRect().height:window.innerHeight*.48)+12));}
+  var COUNTRY_BOUNDS=[[73.2, 17.6], [135.4, 53.9]];
+  function mobilePad() {var p=document.querySelector('.panel'); return Math.min(Math.round(window.innerHeight*.65),Math.round((p?p.getBoundingClientRect().height:window.innerHeight*.46)+10));}
+  function sidebarRight(){var p=document.querySelector('.panel');return Math.ceil(p.getBoundingClientRect().right+14);}
   function fitPad() {
-    if (isLandscapePhone()) return { top: 14, bottom: 14, left: 306, right: 14 };
-    if (isMobile()) return { top: 82, bottom: mobilePad(), left: 14, right: 14 };
-    return { top: 66, bottom: 40, left: 408, right: 390 };
+    if (isLandscapePhone()) return {top:58,bottom:16,left:sidebarRight(),right:62};
+    if (isMobile()) {
+      var box=document.getElementById('layerBar'),legend=document.querySelector('.legend');
+      var top=Math.max(box.getBoundingClientRect().bottom,legend.getBoundingClientRect().bottom)+12;
+      var bottom=Math.min(mobilePad(), Math.max(86,window.innerHeight-top-105));
+      return {top:Math.round(top),bottom:bottom,left:12,right:58};
+    }
+    return {top:126,bottom:54,left:sidebarRight(),right:90};
   }
   function flyPad() {
-    if (isLandscapePhone()) return { top: 14, bottom: 14, left: 16, right: 342 };
-    if (isMobile()) return { top: 70, bottom: mobilePad(), left: 16, right: 16 };
-    return { left: 400, right: 470 };
+    if (isLandscapePhone()) return {top:10,bottom:10,left:12,right:Math.min(350,window.innerWidth-110)};
+    if (isMobile()) return fitPad();
+    return {top:116,bottom:52,left:sidebarRight(),right:Math.min(466,window.innerWidth-sidebarRight()-100)};
   }
+  function resetMap(duration){map.fitBounds(COUNTRY_BOUNDS,{padding:fitPad(),duration:duration||0});}
+  var reframeTimer;
+  function scheduleMapFit(){
+    clearTimeout(reframeTimer);
+    reframeTimer=setTimeout(function(){
+      if(map.getLayer('county-fill')&&!state.sel&&map.getZoom()<4.5&&document.querySelector('.panel').dataset.sheet!=='full')resetMap(350);
+    },250);
+  }
+  function zoomMap(delta){
+    if(!map.loaded())return;
+    map.easeTo({zoom:Math.max(map.getMinZoom(),Math.min(map.getMaxZoom(),map.getZoom()+delta)),duration:220});
+  }
+  document.getElementById('mapReset').addEventListener('click',function(){if(map.getLayer('county-fill')){if(state.sel)closeDetail();resetMap(400);}});
+  document.getElementById('mapZoomIn').addEventListener('click',function(){zoomMap(1);});
+  document.getElementById('mapZoomOut').addEventListener('click',function(){zoomMap(-1);});
 
   // 有国家级路线的区县点位
   function routePts() {
@@ -200,24 +222,24 @@
 
     map.addLayer({
       id: 'country-shadow', type: 'fill', source: 'country',
-      paint: { 'fill-color': 'rgba(120,108,90,.16)', 'fill-translate': [3, 5] }
+      paint: { 'fill-color': 'rgba(57,69,64,.10)', 'fill-translate': [3, 5] }
     });
-    map.addLayer({ id: 'country-fill', type: 'fill', source: 'country', paint: { 'fill-color': '#E1DACB' } });
+    map.addLayer({ id: 'country-fill', type: 'fill', source: 'country', paint: { 'fill-color': '#e4e5dc' } });
     map.addLayer({
       id: 'county-fill', type: 'fill', source: 'county',
       paint: { 'fill-color': fillExpr(state.day), 'fill-opacity': 0.98 }
     });
     map.addLayer({
       id: 'county-line', type: 'line', source: 'county',
-      paint: { 'line-color': 'rgba(255,255,255,.45)', 'line-width': 0.55 }
+      paint: { 'line-color': 'rgba(255,255,255,.28)', 'line-width': ['interpolate',['linear'],['zoom'],2,.25,5,.55,8,1] }
     });
     map.addLayer({
       id: 'prov-line', type: 'line', source: 'prov',
-      paint: { 'line-color': 'rgba(255,255,255,.92)', 'line-width': 1.2 }
+      paint: { 'line-color': 'rgba(255,255,255,.92)', 'line-width': ['interpolate',['linear'],['zoom'],2,.7,6,1.2] }
     });
     map.addLayer({
       id: 'country-line', type: 'line', source: 'country',
-      paint: { 'line-color': '#8B958C', 'line-width': 1.5 }
+      paint: { 'line-color': '#8d9b91', 'line-width': 1.0 }
     });
     map.addSource('ring', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
     map.addLayer({
@@ -239,7 +261,7 @@
       id: 'route-star', type: 'symbol', source: 'routes',
       layout: {
         'icon-image': 'route-star',
-        'icon-size': ['interpolate', ['linear'], ['zoom'], 3, 0.36, 5.5, 0.5, 7.5, 0.66, 9, 0.78],
+        'icon-size': ['interpolate', ['linear'], ['zoom'], 2, 0.25, 3, 0.30, 5.5, 0.5, 7.5, 0.66, 9, 0.78],
         'icon-allow-overlap': true,
         'icon-ignore-placement': true,
         'icon-padding': 0
@@ -247,7 +269,7 @@
     });
 
     initCloudLayer();
-    map.fitBounds([[73.2, 17.6], [135.4, 53.9]], { padding: fitPad(), duration: 0 });
+    resetMap(0);
 
     buildLabels();
     if (state.origin) setOrigin(state.origin);
@@ -370,12 +392,13 @@
     var who=best && best.m;
     var scope=state.origin && state.radius ? esc(state.origin.name)+' '+state.radius+' km 内' : '全国';
     document.getElementById('stats').innerHTML =
-      '<b>'+good.length+'</b> '+scope+'区县天气适宜' +
-      '<div class="stats-sub"><span>极佳 '+great+'</span><span>很好 '+(good.length-great)+'</span>'+
-      (who? '<span>天气最佳 '+Math.round(best.wx)+' 分 · '+shortProv(who.p)+' '+who.n+'</span>':'')+'</div>'+
+      '<div class="stats-main"><div><span class="stats-kicker">'+scope+' · 适骑区县</span><strong>'+good.length+'<small> 个</small></strong></div><div class="stats-counts"><span><i class="status-dot great"></i>极佳 <b>'+great+'</b></span><span><i class="status-dot good"></i>很好 <b>'+(good.length-great)+'</b></span></div></div>'+
+      (who? '<div class="stats-best">天气最佳 <b>'+Math.round(best.wx)+' 分</b> · '+esc(shortProv(who.p)+' '+who.n)+'</div>':'')+
       (good.length===0? '<div class="stats-warn">当前范围没有天气优秀的去处，可换一天或扩大范围。</div>':'')+
       (freshDate<TODAY && !ALL_STALE?'<div class="stats-warn">沿用 '+esc(S.generated)+' 的预报，请出发前复核。</div>':'')+
       (ALL_STALE?'<div class="stats-warn">预报已过期（'+DAYS[DAYS.length-1].date+'），不可作为出发依据。</div>':'');
+    var fs=document.getElementById('filterState');
+    fs.textContent=(state.origin?state.origin.name:'全国')+' · '+(state.radius?state.radius+' km 内':'不限距离')+(state.filterRoute?' · 优质路线':'');
     renderWeekend();
   }
 
@@ -448,7 +471,7 @@
     var wrap=document.getElementById('weekend'); if(!wrap)return;
     var ids=[];
     for(var i=START;i<DAYS.length;i++){if(DAYS[i].wd===5||DAYS[i].wd===6){if(ids.length&&i>ids[0]+1)break;ids.push(i);}}
-    var html='<div class="weekend-head"><b>周末去哪骑</b><span>'+ (state.origin&&state.radius?esc(state.origin.name)+' · '+state.radius+'km 内':'全国 · 按天气和路线推荐')+'</span></div>';
+    var html='';
     if(ALL_STALE||!ids.length){wrap.innerHTML=html+'<p>暂无有效周末预报</p>';return;}
     ids.forEach(function(d){
       var candidates=currentRows(d,true).allRows.filter(function(x){return x.wx>=55;});
@@ -733,7 +756,7 @@
     var id = state.sel, m = META[id], r = SC[id] && SC[id][state.day];
     if (!m) return;
     var wx=weatherScore(r);
-    if(wx<0){detailEl.innerHTML='<div class="dt-top"><b>'+esc(m.n)+'</b><button class="dt-close" id="dtClose">×</button></div><div class="reason">这一区县当天暂无完整天气数据，请换一天。</div>';detailEl.classList.add('on');document.body.classList.add('detail-open');document.getElementById('dtClose').onclick=closeDetail;return;}
+    if(wx<0){detailEl.innerHTML='<div class="dt-top"><b>'+esc(m.n)+'</b><button class="dt-close" id="dtClose" aria-label="关闭地点详情">×</button></div><div class="reason">这一区县当天暂无完整天气数据，请换一天。</div>';detailEl.classList.add('on');document.body.classList.add('detail-open');document.getElementById('dtClose').onclick=closeDetail;return;}
     var band = bandIdx(wx);
     var sub = shortProv(m.p);
     if (m.c && m.c !== m.n) sub += ' · ' + m.c;
@@ -779,7 +802,7 @@
     var _st = detailEl.scrollTop;
     detailEl.innerHTML =
       '<div class="dt-top"><div><div class="dt-name">' + m.n + '</div><div class="dt-sub">' + sub + ' · ' + dayLabel(state.day) + ' ' + dayDate(state.day) + '</div></div>' +
-      '<button class="dt-close" id="dtClose">×</button></div>' +
+      '<button class="dt-close" id="dtClose" aria-label="关闭地点详情">×</button></div>' +
       '<div class="dt-scoreline"><span class="dt-num" style="color:' + bandColor(wx) + '">' + Math.round(wx) + '</span><span class="score-label">天气分</span>' +
       '<span class="dt-band" style="background:' + TXT_COLORS[band] + '">' + BAND_NAMES[band] + '</span>' +
       '<span class="dt-dayhint">' + (WMO[r[14]] || '—') + '</span></div>' +
@@ -1393,30 +1416,13 @@
     });
   }
 
-  // ---------- 榜单布局：桌面在右侧独立面板，手机留在底部抽屉 ----------
-  var headEl = document.querySelector('.listhead');
-  function layoutRank() {
-    var rank = document.getElementById('rank');
-    var panel = document.querySelector('.panel');
-    var foot = document.querySelector('.panel-foot');
-    if (!rank || !headEl || !listEl) return;
-    var side = !isMobile() && !isLandscapePhone();
-    if (side) {
-      if (headEl.parentNode !== rank) { rank.appendChild(headEl); rank.appendChild(listEl); }
-    } else if (headEl.parentNode !== panel) {
-      panel.insertBefore(headEl, foot);
-      panel.insertBefore(listEl, foot);
-    }
-  }
-  window.addEventListener('resize', layoutRank);
-
   // ---------- 分享 / 清单备份 / 手机抽屉 ----------
   document.getElementById('shareBtn').addEventListener('click',function(){
-    var u=new URL(location.href);u.search='';u.searchParams.set('v','1.202');u.searchParams.set('day',DAYS[state.day].date);
+    var u=new URL(location.href);u.search='';u.searchParams.set('v','1.203');u.searchParams.set('day',DAYS[state.day].date);
     if(state.sel)u.searchParams.set('county',state.sel);
     if(state.origin){u.searchParams.set('origin',state.origin.name);u.searchParams.set('radius',state.radius);}
     if(state.filterRoute)u.searchParams.set('routes','1');
-    var b=this;
+    var b=this.querySelector('span');
     if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(u.href).then(function(){b.textContent='已复制';setTimeout(function(){b.textContent='分享';},1700);}).catch(function(){window.prompt('复制这个链接',u.href);});
     else window.prompt('复制这个链接',u.href);
   });
@@ -1425,14 +1431,16 @@
     a.href=u;a.download='赤墀路书-清单备份-'+TODAY+'.json';a.click();setTimeout(function(){URL.revokeObjectURL(u);},2000);
   });
   var handle=document.getElementById('sheetHandle'), panel=document.querySelector('.panel'), levels=['peek','mid','full'], level=1, startY=null;
-  function setSheet(n){level=Math.max(0,Math.min(2,n));panel.dataset.sheet=levels[level];handle.setAttribute('aria-label','地图面板：'+['收起','半屏','展开'][level]+'，点击切换');}
+  function setSheet(n){level=Math.max(0,Math.min(2,n));panel.dataset.sheet=levels[level];handle.setAttribute('aria-label','地图面板：'+['收起','半屏','展开'][level]+'，点击切换');if(isMobile()&&!isLandscapePhone()&&map.getLayer('county-fill'))scheduleMapFit();}
   handle.addEventListener('click',function(){if(handle.dataset.dragged==='1'){handle.dataset.dragged='0';return;}setSheet((level+1)%3);});
   handle.addEventListener('pointerdown',function(e){startY=e.clientY;handle.dataset.dragged='0';if(handle.setPointerCapture)handle.setPointerCapture(e.pointerId);});
   handle.addEventListener('pointerup',function(e){if(startY==null)return;var dy=e.clientY-startY;startY=null;if(Math.abs(dy)>30){handle.dataset.dragged='1';setSheet(level+(dy<0?1:-1));}});
-  handle.addEventListener('pointercancel',function(){startY=null;});setSheet(1);
+  handle.addEventListener('pointercancel',function(){startY=null;});setSheet(isMobile()&&!isLandscapePhone()&&window.innerHeight<640?0:1);
+  document.getElementById('filterBox').open=false;
+  document.getElementById('weekendBox').open=!isMobile()&&!isLandscapePhone()&&window.innerHeight>=800;
   var from=shareParams.get('origin');if(from){state.origin=resolveCity(from);if(state.origin){locInput.value=state.origin.name;var rad=+shareParams.get('radius');if([0,100,200,400].indexOf(rad)>=0)state.radius=rad;document.getElementById('radius').value=state.radius;}}
   if(shareParams.get('routes')==='1'){state.filterRoute=true;chipRoute.classList.add('on');chipRoute.setAttribute('aria-pressed','true');}
-  // ---------- ver1.202: unified cloud timeline, colored imagery, double-buffer fades ----------
+  // ---------- ver1.203: unified cloud timeline, colored imagery, double-buffer fades ----------
   var LAYER={mode:'score',kind:null,hour:12,obs:[],timeline:[],idx:0,seq:0,serial:0,front:null,pending:null,
     playing:false,playTimer:null,playLimit:0,cache:null,priorSheet:1,syncing:false};
   var GIBS='https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/';
@@ -1490,11 +1498,10 @@
     map.setPaintProperty('county-line','line-opacity',mode==='score'?1:.35);
     map.setPaintProperty('prov-line','line-opacity',mode==='score'?1:.80);
     // Remove legacy gray background without altering the score-map palette.
-    map.setPaintProperty('bg','background-color',mode==='score'?'#E7E2D6':'#152944');
+    map.setPaintProperty('bg','background-color',mode==='score'?'#e6ecea':'#152944');
     if(isMobile()&&!isLandscapePhone()&&map.getZoom()<4.5){
-      // Recenter nationwide views into the open map area after the bottom sheet moves.
-      var pad=mode==='cloud'?{top:Math.min(280,Math.round(window.innerHeight*.34)),bottom:140,left:10,right:54}:{top:122,bottom:Math.round(window.innerHeight*.52),left:12,right:12};
-      map.fitBounds([[73.2,17.6],[135.4,53.9]],{padding:pad,duration:350});
+      // Wait for the sheet transition and cloud panel to occupy their new geometry.
+      scheduleMapFit();
     }
     if(mode==='cloud'){
       buildTimeline();
@@ -1547,7 +1554,7 @@
       LAYER.cache={at:Date.now(),frames:frames};apply(frames);
     }).catch(function(){if(seq!==LAYER.seq||LAYER.mode!=='cloud')return;
       if(cache&&cache.frames.length)apply(cache.frames);
-      else{LAYER.obs=[];buildTimeline();if(LAYER.timeline.length&&(preferLatest||!LAYER.front))chooseFrame(0);
+      else{LAYER.obs=[];buildTimeline();if(LAYER.timeline.length&&(preferLatest||!LAYER.front&&!LAYER.pending))chooseFrame(0);
         status.textContent='实况暂不可用；仍可查看未来预报，稍后点击「实况」重试。';}
     });
   }
@@ -1684,9 +1691,9 @@
   window.__select = select;
   updateWishBtn();
   var gt = document.getElementById('genTime'); if (gt) gt.textContent = S.generated;
+  document.getElementById('headerTime').textContent=S.generated||'—';
   window.__closeDetail = closeDetail;
   renderDays();
   renderStats();
-  layoutRank();
   renderList();
 })();
