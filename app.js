@@ -1412,7 +1412,7 @@
 
   // ---------- 分享 / 清单备份 / 手机抽屉 ----------
   document.getElementById('shareBtn').addEventListener('click',function(){
-    var u=new URL(location.href);u.search='';u.searchParams.set('v','1.201');u.searchParams.set('day',DAYS[state.day].date);
+    var u=new URL(location.href);u.search='';u.searchParams.set('v','1.202');u.searchParams.set('day',DAYS[state.day].date);
     if(state.sel)u.searchParams.set('county',state.sel);
     if(state.origin){u.searchParams.set('origin',state.origin.name);u.searchParams.set('radius',state.radius);}
     if(state.filterRoute)u.searchParams.set('routes','1');
@@ -1432,7 +1432,7 @@
   handle.addEventListener('pointercancel',function(){startY=null;});setSheet(1);
   var from=shareParams.get('origin');if(from){state.origin=resolveCity(from);if(state.origin){locInput.value=state.origin.name;var rad=+shareParams.get('radius');if([0,100,200,400].indexOf(rad)>=0)state.radius=rad;document.getElementById('radius').value=state.radius;}}
   if(shareParams.get('routes')==='1'){state.filterRoute=true;chipRoute.classList.add('on');chipRoute.setAttribute('aria-pressed','true');}
-  // ---------- ver1.201: unified cloud timeline, colored imagery, double-buffer fades ----------
+  // ---------- ver1.202: unified cloud timeline, colored imagery, double-buffer fades ----------
   var LAYER={mode:'score',kind:null,hour:12,obs:[],timeline:[],idx:0,seq:0,serial:0,front:null,pending:null,
     playing:false,playTimer:null,playLimit:0,cache:null,priorSheet:1,syncing:false};
   var GIBS='https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/';

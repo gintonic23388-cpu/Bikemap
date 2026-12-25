@@ -64,16 +64,42 @@ jobs:
         if: steps.need.outputs.skip == 'false'
         run: python build/make_scores.py
 
-      - name: 保存分数与满分次数
-        if: steps.need.outputs.skip == 'false'
+      - name: 判断要不要抓云量
+        id: cloud_need
+        env:
+          MODE: ${{ inputs.scope }}
+        run: |
+          if [ "$MODE" = "site-only" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif python build/fetch_clouds.py --check-fresh; then
+            echo "云量已是今天的，跳过抓取"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 独立更新预报云量
+        if: steps.cloud_need.outputs.skip == 'false'
+        env:
+          WEATHER_SKIP: ${{ steps.need.outputs.skip }}
+        run: |
+          if [ "$WEATHER_SKIP" = "false" ]; then
+            sleep 65
+          fi
+          if ! python build/fetch_clouds.py; then
+            echo "::warning::云量更新失败，保留上次有效数据"
+          fi
+
+      - name: 保存天气及云量数据
+        if: steps.need.outputs.skip == 'false' || steps.cloud_need.outputs.skip == 'false'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/ride-scores.js data/ride-routes.js data/ride-count.js
+          git add data/ride-scores.js data/ride-routes.js data/ride-count.js data/ride-cloud.js
           if git diff --cached --quiet; then
             echo "数据没有变化"
           else
-            git commit -m "chore: 更新天气分数与满分次数 [skip ci]"
+            git commit -m "chore: 更新天气分数与云量 [skip ci]"
             git push
           fi
 
