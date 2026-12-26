@@ -878,22 +878,40 @@
     return Number.isFinite(rise)&&Number.isFinite(set)&&set>rise?{rise:rise,set:set}:null;
   }
   function timeText(n){return pad2(Math.floor(n/60))+':'+pad2(n%60);}
-  function validRideHour(h){
-    return ['temperature_2m','apparent_temperature','precipitation','precipitation_probability','wind_speed_10m','wind_gusts_10m','weather_code'].every(function(k){return Number.isFinite(h[k]);});
+  // Open-Meteo hourly precipitation, probability, gust and precipitation WMO codes
+  // describe the PRECEDING hour. Evaluate [H:00,H+1:00] with those fields
+  // from the end row; instantaneous temperature/wind/fog at both endpoints.
+  function rideInterval(hours,hour){
+    var a=hours.find(function(h){return h.hour===hour;});
+    var b=hours.find(function(h){return h.hour===hour+1;});
+    var point=['temperature_2m','apparent_temperature','wind_speed_10m','weather_code'];
+    var accum=['precipitation','precipitation_probability','wind_gusts_10m'];
+    if(!a||!b||!point.every(function(k){return Number.isFinite(a[k])&&Number.isFinite(b[k]);})||
+      !accum.every(function(k){return Number.isFinite(b[k]);}))return null;
+    var code=b.weather_code>=51?b.weather_code:
+      a.weather_code===45||a.weather_code===48?Math.max(a.weather_code,b.weather_code):b.weather_code;
+    return {hour:hour,temperature_2m:Math.min(a.temperature_2m,b.temperature_2m),
+      apparent_temperature:Math.min(a.apparent_temperature,b.apparent_temperature),
+      apparent_max:Math.max(a.apparent_temperature,b.apparent_temperature),
+      wind_speed_10m:Math.max(a.wind_speed_10m,b.wind_speed_10m),
+      precipitation:b.precipitation,precipitation_probability:b.precipitation_probability,
+      wind_gusts_10m:b.wind_gusts_10m,weather_code:code};
   }
   function hardRisk(h){
     return h.wind_gusts_10m>=12||h.wind_speed_10m>=8||h.precipitation>=1||h.precipitation_probability>=70||
-      h.weather_code>=45||h.apparent_temperature<=-8||h.apparent_temperature>=38;
+      h.weather_code>=45||h.apparent_temperature<=-8||h.apparent_max>=38;
   }
   function bestWindow(hours,date,wx,solar){
     if(ALL_STALE||wx===0||!solar)return null;
     var now=bj(new Date()),nowMinute=date===ymd(new Date())?now.getUTCHours()*60+now.getUTCMinutes():0,best=null;
     function comfortable(h){
-      return validRideHour(h)&&!hardRisk(h)&&h.apparent_temperature>=6&&h.apparent_temperature<=32&&h.precipitation<=.2&&h.precipitation_probability<=45&&h.wind_speed_10m<7&&h.weather_code<=3;
+      return !!h&&!hardRisk(h)&&h.apparent_temperature>=6&&h.apparent_max<=32&&h.precipitation<=.2&&h.precipitation_probability<=45&&h.wind_speed_10m<7&&h.weather_code<=3;
     }
     for(var len=2;len<=4;len++)for(var i=0;i+len<=hours.length;i++){
-      var seg=hours.slice(i,i+len);
-      if(seg[0].hour*60<Math.max(solar.rise,nowMinute)||(seg[len-1].hour+1)*60>solar.set-15||!seg.every(function(h,j){return comfortable(h)&&h.hour===seg[0].hour+j;}))continue;
+      var start=hours[i].hour;
+      if(start*60<Math.max(solar.rise,nowMinute)||(start+len)*60>solar.set-15)continue;
+      var seg=Array.from({length:len},function(_,j){return rideInterval(hours,start+j);});
+      if(!seg.every(comfortable))continue;
       var score=seg.reduce(function(a,h){return a+100-Math.abs(h.apparent_temperature-19)*4-h.wind_gusts_10m*2-h.precipitation_probability*.25;},0)/len+len*3;
       if(!best||score>best.score)best={score:score,seg:seg};
     }
@@ -905,7 +923,7 @@
     if(wx===0)return '<b>最佳骑行时间窗</b><p>当天日尺度存在否决条件，不建议专程骑游。</p>';
     var best=bestWindow(hours,date,wx,solar);
     if(!best)return '<b>最佳骑行时间窗</b><p>暂无连续 2 小时的舒适日间天气，或数据不足。</p>';
-    var seg=best.seg, h0=seg[0], h1=seg[seg.length-1], temps=seg.map(function(h){return h.apparent_temperature;});
+    var seg=best.seg, h0=seg[0], h1=seg[seg.length-1], temps=seg.reduce(function(a,h){return a.concat(h.apparent_temperature,h.apparent_max);},[]);
     return '<b>最佳骑行时间窗</b><strong>'+pad2(h0.hour)+':00–'+pad2(h1.hour+1)+':00</strong><p>体感 '+Math.round(Math.min.apply(null,temps))+'～'+Math.round(Math.max.apply(null,temps))+'°C · 阵风 ≤'+Math.round(Math.max.apply(null,seg.map(function(h){return h.wind_gusts_10m;})))+' m/s · 降水概率 ≤'+Math.max.apply(null,seg.map(function(h){return h.precipitation_probability;}))+'%</p><small>区县中心逐小时模型推算；不保证沿途条件。日落 '+timeText(solar.set)+'。'+(aq<0?'空气质量缺数据。':aq>=60?'当天空气质量需额外关注。':'')+'</small>';
   }
   var instantSpeed=18,instantDuration=60,instantTimer=null;
@@ -916,14 +934,14 @@
     if(minute<solar.rise||minute>=limit){result.level='stop';result.risk.push('当前不在建议的日间骑行时段');result.gear.push('若必须夜骑，使用前白后红灯及反光装备，选择照明道路');return result;}
     if(wx===0){result.risk.push('全天预报存在否决条件，请核实当地情况');}
     var start=Math.floor(minute/60),maxEnd=Math.min(minute+duration,limit),safeEnd=minute,used=[],unknown=false;
-    for(var i=start;i<=Math.floor(maxEnd/60);i++){
-      var h=hours.find(function(x){return x.hour===i;});
-      if(!h||!validRideHour(h)){unknown=true;result.risk.push('逐小时数据不完整');break;}
+    for(var i=start;i*60<maxEnd;i++){
+      var h=rideInterval(hours,i);
+      if(!h){unknown=true;result.risk.push('逐小时数据不完整');break;}
       if(hardRisk(h)){
         if(h.wind_gusts_10m>=12||h.wind_speed_10m>=8)result.risk.push('强风风险，预计阵风 '+Math.round(h.wind_gusts_10m*3.6)+' km/h');
         if(h.precipitation>=1||h.precipitation_probability>=70||h.weather_code>=51)result.risk.push('降水或恶劣天气风险');
         if(h.weather_code===45||h.weather_code===48)result.risk.push('雾或雾凇风险');
-        if(h.apparent_temperature<=-8||h.apparent_temperature>=38)result.risk.push('极端体感温度');
+        if(h.apparent_temperature<=-8||h.apparent_max>=38)result.risk.push('极端体感温度');
         break;
       }
       used.push(h);safeEnd=Math.min(maxEnd,(i+1)*60);
@@ -936,6 +954,11 @@
     else result.gear.push('按体感分层穿衣、及时补水');
     if(gust>=7)result.risk.push('阵风约 '+Math.round(gust*3.6)+' km/h，避开迎风开阔路段');
     if(used.some(function(h){return h.precipitation>.2||h.precipitation_probability>=45;}))result.risk.push('可能降雨，留意湿滑路面');
+    else {
+      var previous=hours.find(function(h){return h.hour===start;});
+      if(previous&&((Number.isFinite(previous.precipitation)&&previous.precipitation>.2)||
+        (Number.isFinite(previous.weather_code)&&previous.weather_code>=51)))result.risk.push('上一小时预报有降水，留意湿滑路面');
+    }
     var recent=hours.filter(function(h){return h.hour>=Math.max(0,start-6)&&h.hour<=start;});
     if(temp<=1||recent.some(function(h){return Number.isFinite(h.temperature_2m)&&h.temperature_2m<=0;}))result.risk.push('低温结冰风险（气温推断，非路面实测）');
     result.gear.push('头盔、温水、检查胎压/刹车；携带前后灯，临近日落提前开灯');
@@ -1497,7 +1520,7 @@
 
   // ---------- 分享 / 清单备份 / 手机抽屉 ----------
   document.getElementById('shareBtn').addEventListener('click',function(){
-    var u=new URL(location.href);u.search='';u.searchParams.set('v','1.204');u.searchParams.set('day',DAYS[state.day].date);
+    var u=new URL(location.href);u.search='';u.searchParams.set('v','1.205');u.searchParams.set('day',DAYS[state.day].date);
     if(state.sel)u.searchParams.set('county',state.sel);
     if(state.origin){u.searchParams.set('origin',state.origin.name);u.searchParams.set('radius',state.radius);}
     if(state.filterRoute)u.searchParams.set('routes','1');
@@ -1519,7 +1542,7 @@
   document.getElementById('weekendBox').open=!isMobile()&&!isLandscapePhone()&&window.innerHeight>=800;
   var from=shareParams.get('origin');if(from){state.origin=resolveCity(from);if(state.origin){locInput.value=state.origin.name;var rad=+shareParams.get('radius');if([0,100,200,400].indexOf(rad)>=0)state.radius=rad;document.getElementById('radius').value=state.radius;}}
   if(shareParams.get('routes')==='1'){state.filterRoute=true;chipRoute.classList.add('on');chipRoute.setAttribute('aria-pressed','true');}
-  // ---------- ver1.204: unified cloud timeline, colored imagery, double-buffer fades ----------
+  // ---------- ver1.205: unified cloud timeline, colored imagery, double-buffer fades ----------
   var LAYER={mode:'score',kind:null,hour:12,obs:[],timeline:[],idx:0,seq:0,serial:0,front:null,pending:null,
     playing:false,playTimer:null,playLimit:0,cache:null,priorSheet:1,syncing:false};
   var GIBS='https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/';
