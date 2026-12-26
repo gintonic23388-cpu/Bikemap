@@ -809,7 +809,8 @@
       '<div class="reason">' + reasonOf(r) + '</div>' +
       '<div class="rec-card"><span>综合推荐 <b>'+recommendScore(id,r)+'</b></span><span>路线吸引力 '+(bonus? '+'+bonus:'暂无加成')+(socAdj?' · 口碑 '+(socAdj>0?'+':'')+socAdj:'')+'</span></div>'+
       (wx<40 && addParts.length?'<div class="bonusline">天气较差，路线不提升推荐分</div>':'')+
-      '<div class="ride-window" id="rideWindow"><b>最佳骑行时间窗</b><p>正在分析逐小时体感、风雨…</p></div>'+
+      '<div class="ride-window" id="rideWindow"><b>最佳骑行时间窗</b><p>正在分析逐小时体感、风雨…</p></div>' +
+      (DAYS[state.day].date===ymd(new Date())?'<div class="instant-ride" id="instantRide"><b>即刻骑行</b><p>正在分析今日剩余天气与日照…</p></div>':'') +
       (rt ? '<div class="sec-title">优质骑行路线</div><div class="routes">' + rtHtml + '</div>' : '') +
       (socList ? '<div class="sec-title">骑友实拍 · ' + socList[0].src + '</div><div class="routes">' + socHtml + '</div>' : '') +
       '<div class="sec-title">评分构成</div>' +
@@ -858,8 +859,8 @@
     var cached=HCACHE[m.a];
     if(cached && Date.now()-cached.at<30*60000)return cached.promise;
     var url='https://api.open-meteo.com/v1/forecast?latitude='+m.y+'&longitude='+m.x+
-      '&hourly=temperature_2m,apparent_temperature,precipitation,precipitation_probability,wind_speed_10m,wind_gusts_10m,weather_code,cloud_cover&forecast_days=8&wind_speed_unit=ms&timezone=Asia%2FShanghai';
-    var promise=fetch(url).then(function(r){if(!r.ok)throw Error('HTTP '+r.status);return r.json();}).then(function(j){if(!j.hourly||!j.hourly.time)throw Error('no hourly data');return j.hourly;})
+      '&hourly=temperature_2m,apparent_temperature,precipitation,precipitation_probability,wind_speed_10m,wind_gusts_10m,weather_code,cloud_cover&daily=sunrise,sunset&forecast_days=8&wind_speed_unit=ms&timezone=Asia%2FShanghai';
+    var promise=fetch(url).then(function(r){if(!r.ok)throw Error('HTTP '+r.status);return r.json();}).then(function(j){if(!j.hourly||!j.hourly.time)throw Error('no hourly data');j.hourly.daily=j.daily;return j.hourly;})
       .catch(function(){delete HCACHE[m.a];return null;});
     HCACHE[m.a]={at:Date.now(),promise:promise};return promise;
   }
@@ -868,40 +869,118 @@
     return (h.time||[]).map(function(t,i){var row={time:t,hour:+t.slice(11,13)};fields.forEach(function(f){row[f]=h[f]&&h[f][i];});return row;})
       .filter(function(r){return r.time.slice(0,10)===date ;});
   }
-  function bestWindow(hours,date,wx){
-    if(ALL_STALE||wx===0)return null;
-    var nowHour=date===TODAY?bj(new Date()).getUTCHours()+1:0, best=null;
-    function safe(h){
-      return ['apparent_temperature','precipitation','precipitation_probability','wind_speed_10m','wind_gusts_10m','weather_code'].every(function(k){return Number.isFinite(h[k]);})&&
-        h.apparent_temperature>=6&&h.apparent_temperature<=32&&h.precipitation<=.2&&h.precipitation_probability<=45&&h.wind_speed_10m<7&&h.wind_gusts_10m<12&&h.weather_code<=3;
+  // Solar times come from the same free hourly forecast request (local Beijing time).
+  function solarMinutes(h,date) {
+    var d=h.daily, i=d&&d.time?d.time.indexOf(date):-1;
+    if(i<0)return null;
+    function minute(t){return typeof t==='string'&&t.slice(0,10)===date?Number(t.slice(11,13))*60+Number(t.slice(14,16)):NaN;}
+    var rise=minute(d.sunrise&&d.sunrise[i]),set=minute(d.sunset&&d.sunset[i]);
+    return Number.isFinite(rise)&&Number.isFinite(set)&&set>rise?{rise:rise,set:set}:null;
+  }
+  function timeText(n){return pad2(Math.floor(n/60))+':'+pad2(n%60);}
+  function validRideHour(h){
+    return ['temperature_2m','apparent_temperature','precipitation','precipitation_probability','wind_speed_10m','wind_gusts_10m','weather_code'].every(function(k){return Number.isFinite(h[k]);});
+  }
+  function hardRisk(h){
+    return h.wind_gusts_10m>=12||h.wind_speed_10m>=8||h.precipitation>=1||h.precipitation_probability>=70||
+      h.weather_code>=45||h.apparent_temperature<=-8||h.apparent_temperature>=38;
+  }
+  function bestWindow(hours,date,wx,solar){
+    if(ALL_STALE||wx===0||!solar)return null;
+    var now=bj(new Date()),nowMinute=date===ymd(new Date())?now.getUTCHours()*60+now.getUTCMinutes():0,best=null;
+    function comfortable(h){
+      return validRideHour(h)&&!hardRisk(h)&&h.apparent_temperature>=6&&h.apparent_temperature<=32&&h.precipitation<=.2&&h.precipitation_probability<=45&&h.wind_speed_10m<7&&h.weather_code<=3;
     }
     for(var len=2;len<=4;len++)for(var i=0;i+len<=hours.length;i++){
       var seg=hours.slice(i,i+len);
-      if(seg[0].hour<Math.max(7,nowHour)||seg[len-1].hour>=18||!seg.every(function(h,j){return safe(h)&&h.hour===seg[0].hour+j;}))continue;
+      if(seg[0].hour*60<Math.max(solar.rise,nowMinute)||(seg[len-1].hour+1)*60>solar.set-15||!seg.every(function(h,j){return comfortable(h)&&h.hour===seg[0].hour+j;}))continue;
       var score=seg.reduce(function(a,h){return a+100-Math.abs(h.apparent_temperature-19)*4-h.wind_gusts_10m*2-h.precipitation_probability*.25;},0)/len+len*3;
       if(!best||score>best.score)best={score:score,seg:seg};
     }
     return best;
   }
-  function windowHtml(hours,date,wx,aq){
+  function windowHtml(hours,date,wx,aq,solar){
     if(ALL_STALE)return '<b>最佳骑行时间窗</b><p>日预报已过期，请等待更新。</p>';
+    if(!solar)return '<b>最佳骑行时间窗</b><p>日出日落数据暂不可用，暂无时间窗建议。</p>';
     if(wx===0)return '<b>最佳骑行时间窗</b><p>当天日尺度存在否决条件，不建议专程骑游。</p>';
-    var best=bestWindow(hours,date,wx);
-    if(!best)return '<b>最佳骑行时间窗</b><p>暂无连续 2 小时的合适天气，或数据不足。</p>';
+    var best=bestWindow(hours,date,wx,solar);
+    if(!best)return '<b>最佳骑行时间窗</b><p>暂无连续 2 小时的舒适日间天气，或数据不足。</p>';
     var seg=best.seg, h0=seg[0], h1=seg[seg.length-1], temps=seg.map(function(h){return h.apparent_temperature;});
-    return '<b>最佳骑行时间窗</b><strong>'+pad2(h0.hour)+':00–'+pad2(h1.hour+1)+':00</strong><p>体感 '+Math.round(Math.min.apply(null,temps))+'～'+Math.round(Math.max.apply(null,temps))+'°C · 阵风 ≤'+Math.round(Math.max.apply(null,seg.map(function(h){return h.wind_gusts_10m;})))+' m/s · 降水概率 ≤'+Math.max.apply(null,seg.map(function(h){return h.precipitation_probability;}))+'%</p><small>仅是区县中心逐小时模型推算；不保证沿途条件。'+(aq<0?'空气质量缺数据。':aq>=60?'当天空气质量需额外关注。':'')+'</small>';
+    return '<b>最佳骑行时间窗</b><strong>'+pad2(h0.hour)+':00–'+pad2(h1.hour+1)+':00</strong><p>体感 '+Math.round(Math.min.apply(null,temps))+'～'+Math.round(Math.max.apply(null,temps))+'°C · 阵风 ≤'+Math.round(Math.max.apply(null,seg.map(function(h){return h.wind_gusts_10m;})))+' m/s · 降水概率 ≤'+Math.max.apply(null,seg.map(function(h){return h.precipitation_probability;}))+'%</p><small>区县中心逐小时模型推算；不保证沿途条件。日落 '+timeText(solar.set)+'。'+(aq<0?'空气质量缺数据。':aq>=60?'当天空气质量需额外关注。':'')+'</small>';
+  }
+  var instantSpeed=18,instantDuration=60,instantTimer=null;
+  function instantPlan(hours,date,solar,now,duration,speed,wx){
+    var minute=now.getUTCHours()*60+now.getUTCMinutes(),limit=solar?solar.set-15:null;
+    var result={minute:minute,limit:limit,available:0,km:0,risk:[],gear:[],level:'unknown'};
+    if(!solar||date!==now.toISOString().slice(0,10)||ALL_STALE||wx<0){result.risk.push('当日预报或日出日落不可用');return result;}
+    if(minute<solar.rise||minute>=limit){result.level='stop';result.risk.push('当前不在建议的日间骑行时段');result.gear.push('若必须夜骑，使用前白后红灯及反光装备，选择照明道路');return result;}
+    if(wx===0){result.risk.push('全天预报存在否决条件，请核实当地情况');}
+    var start=Math.floor(minute/60),maxEnd=Math.min(minute+duration,limit),safeEnd=minute,used=[],unknown=false;
+    for(var i=start;i<=Math.floor(maxEnd/60);i++){
+      var h=hours.find(function(x){return x.hour===i;});
+      if(!h||!validRideHour(h)){unknown=true;result.risk.push('逐小时数据不完整');break;}
+      if(hardRisk(h)){
+        if(h.wind_gusts_10m>=12||h.wind_speed_10m>=8)result.risk.push('强风风险，预计阵风 '+Math.round(h.wind_gusts_10m*3.6)+' km/h');
+        if(h.precipitation>=1||h.precipitation_probability>=70||h.weather_code>=51)result.risk.push('降水或恶劣天气风险');
+        if(h.weather_code===45||h.weather_code===48)result.risk.push('雾或雾凇风险');
+        if(h.apparent_temperature<=-8||h.apparent_temperature>=38)result.risk.push('极端体感温度');
+        break;
+      }
+      used.push(h);safeEnd=Math.min(maxEnd,(i+1)*60);
+      if(safeEnd===maxEnd)break;
+    }
+    if(!used.length){result.level=unknown?'unknown':'stop';return result;}
+    var temp=Math.min.apply(null,used.map(function(h){return h.temperature_2m;})),feel=Math.min.apply(null,used.map(function(h){return h.apparent_temperature;})),gust=Math.max.apply(null,used.map(function(h){return h.wind_gusts_10m;}));
+    if(feel<6){result.risk.push('风寒明显，体感约 '+Math.round(feel)+'℃');result.gear.push('速干保暖内层、防风外套、全指手套、护耳与脚部保暖');}
+    else if(feel<14)result.gear.push('薄保暖层、防风外套及手套');
+    else result.gear.push('按体感分层穿衣、及时补水');
+    if(gust>=7)result.risk.push('阵风约 '+Math.round(gust*3.6)+' km/h，避开迎风开阔路段');
+    if(used.some(function(h){return h.precipitation>.2||h.precipitation_probability>=45;}))result.risk.push('可能降雨，留意湿滑路面');
+    var recent=hours.filter(function(h){return h.hour>=Math.max(0,start-6)&&h.hour<=start;});
+    if(temp<=1||recent.some(function(h){return Number.isFinite(h.temperature_2m)&&h.temperature_2m<=0;}))result.risk.push('低温结冰风险（气温推断，非路面实测）');
+    result.gear.push('头盔、温水、检查胎压/刹车；携带前后灯，临近日落提前开灯');
+    result.available=Math.max(0,safeEnd-minute);
+    if(result.available<15||wx===0){result.level='stop';result.available=0;return result;}
+    result.km=Math.floor(result.available/60*speed*.9);
+    result.level=result.risk.length?'caution':'ok';
+    return result;
+  }
+  function renderInstant(el,hours,date,solar,wx,aq){
+    if(!el)return;
+    var now=bj(new Date()),r=instantPlan(hours,date,solar,now,instantDuration,instantSpeed,wx);
+    var heading=r.level==='ok'?'可安排短骑':r.level==='caution'?'谨慎短骑':r.level==='stop'?'暂不建议出发':'暂无可靠建议';
+    var finish=r.available?r.minute+r.available:null;
+    var maxReturn=r.limit===null?'—':timeText(r.limit);
+    el.querySelector('.instant-result').innerHTML='<div class="instant-heading"><b>即刻骑行</b><span class="instant-status '+r.level+'">'+heading+'</span></div>'+
+      '<div class="instant-metrics"><span><b>'+(r.available?r.km+' km':'—')+'</b><small>'+(r.available?r.available+' 分钟 · ':'')+'往返估计</small></span><span><b>'+(finish===null?'—':timeText(finish))+'</b><small>建议结束</small></span><span><b>'+maxReturn+'</b><small>日间最迟结束</small></span></div>'+
+      '<p>'+esc(r.risk.length?r.risk.join('；'):'按模型预报未见明显风险，留意沿途路况')+(aq>=60?'；当天空气质量需关注':'')+'</p>'+
+      '<small>区县中心模型预报，非实测。日落前预留15分钟；里程为往返估计，含10%余量。</small>';
+    el.querySelector('.instant-gear').textContent=r.gear.length?r.gear.join('；'):'天气或日间窗口不足，暂不生成装备建议。';
+  }
+  function mountInstant(el,hours,date,solar,wx,aq){
+    if(!el)return;
+    el.innerHTML='<div class="instant-result"></div><details><summary>装备与骑行设置</summary><div class="instant-settings"><label>预计时长 <select aria-label="预计骑行时长" class="instant-duration"><option value="30">30 分钟</option><option value="60">60 分钟</option><option value="90">90 分钟</option><option value="120">120 分钟</option></select></label><label>均速 <select aria-label="预计骑行均速" class="instant-speed"><option value="15">15 km/h</option><option value="18">18 km/h</option><option value="20">20 km/h</option><option value="25">25 km/h</option></select></label></div><p class="instant-gear"></p></details>';
+    var dur=el.querySelector('.instant-duration'),spd=el.querySelector('.instant-speed');
+    dur.value=instantDuration;spd.value=instantSpeed;
+    var observedAt=Date.now();
+    function refresh(){if(!el.isConnected||!state.sel){clearInterval(instantTimer);instantTimer=null;return;}if(Date.now()-observedAt>=30*60000){el.querySelector('.instant-result').innerHTML='<b>即刻骑行</b><p>预报缓存已超过30分钟，请重新打开区县详情刷新。</p>';el.querySelector('.instant-gear').textContent='请先刷新预报。';return;}renderInstant(el,hours,date,solar,wx,aq);}
+    dur.onchange=function(){instantDuration=+dur.value;refresh();};
+    spd.onchange=function(){instantSpeed=+spd.value;refresh();};
+    if(instantTimer)clearInterval(instantTimer);
+    refresh();instantTimer=setInterval(refresh,60000);
   }
   function loadChart(m, day) {
-    var box=document.getElementById('chartbox'), win=document.getElementById('rideWindow'), token=++chartToken, date=DAYS[day].date;
-    function fail(){box.innerHTML='<div class="chart-fail">该日小时数据暂不可用 <button id="chartRetry">重试</button></div>';if(win)win.innerHTML='<b>最佳骑行时间窗</b><p>小时数据不可用，暂无建议。</p>';var lc=document.getElementById('localCloud');if(lc)lc.textContent='区县云量暂不可用。';var retry=document.getElementById('chartRetry');if(retry)retry.onclick=function(){delete HCACHE[m.a];loadChart(m,day);};}
+    var box=document.getElementById('chartbox'), win=document.getElementById('rideWindow'), instant=document.getElementById('instantRide'),token=++chartToken,date=DAYS[day].date;
+    function fail(){box.innerHTML='<div class="chart-fail">该日小时数据暂不可用 <button id="chartRetry">重试</button></div>';if(win)win.innerHTML='<b>最佳骑行时间窗</b><p>小时数据不可用，暂无建议。</p>';if(instant)instant.innerHTML='<b>即刻骑行</b><p>小时数据不可用，暂无建议。</p>';var lc=document.getElementById('localCloud');if(lc)lc.textContent='区县云量暂不可用。';var retry=document.getElementById('chartRetry');if(retry)retry.onclick=function(){delete HCACHE[m.a];loadChart(m,day);};}
     ensureHourly(m).then(function(h){
       if(token!==chartToken||state.sel!==m.a||state.day!==day||!box||!box.isConnected)return;
       if(!h){fail();return;}
       var wholeDay=hoursFor(h,date);window.__localCloud={id:m.a,day:day,rows:wholeDay};updateLocalCloud();
       var hours=wholeDay.filter(function(r){return r.hour>=6&&r.hour<=21;});
       if(hours.length!==16||!hours.every(function(r,i){return r.hour===6+i&&Number.isFinite(r.temperature_2m)&&Number.isFinite(r.precipitation); })){fail();return;}
-      box.innerHTML=chartSVG(hours);var r=SC[m.a][day];
-      if(win)win.innerHTML=windowHtml(hours,date,weatherScore(r),r[8]);
+      box.innerHTML=chartSVG(hours);var r=SC[m.a][day],solar=solarMinutes(h,date);
+      if(win)win.innerHTML=windowHtml(wholeDay,date,weatherScore(r),r[8],solar);
+      if(instant)mountInstant(instant,wholeDay,date,solar,weatherScore(r),r[8]);
     }).catch(function(){if(token===chartToken&&box&&box.isConnected)fail();});
   }
   function chartSVG(hours) {
@@ -1418,7 +1497,7 @@
 
   // ---------- 分享 / 清单备份 / 手机抽屉 ----------
   document.getElementById('shareBtn').addEventListener('click',function(){
-    var u=new URL(location.href);u.search='';u.searchParams.set('v','1.203');u.searchParams.set('day',DAYS[state.day].date);
+    var u=new URL(location.href);u.search='';u.searchParams.set('v','1.204');u.searchParams.set('day',DAYS[state.day].date);
     if(state.sel)u.searchParams.set('county',state.sel);
     if(state.origin){u.searchParams.set('origin',state.origin.name);u.searchParams.set('radius',state.radius);}
     if(state.filterRoute)u.searchParams.set('routes','1');
@@ -1440,7 +1519,7 @@
   document.getElementById('weekendBox').open=!isMobile()&&!isLandscapePhone()&&window.innerHeight>=800;
   var from=shareParams.get('origin');if(from){state.origin=resolveCity(from);if(state.origin){locInput.value=state.origin.name;var rad=+shareParams.get('radius');if([0,100,200,400].indexOf(rad)>=0)state.radius=rad;document.getElementById('radius').value=state.radius;}}
   if(shareParams.get('routes')==='1'){state.filterRoute=true;chipRoute.classList.add('on');chipRoute.setAttribute('aria-pressed','true');}
-  // ---------- ver1.203: unified cloud timeline, colored imagery, double-buffer fades ----------
+  // ---------- ver1.204: unified cloud timeline, colored imagery, double-buffer fades ----------
   var LAYER={mode:'score',kind:null,hour:12,obs:[],timeline:[],idx:0,seq:0,serial:0,front:null,pending:null,
     playing:false,playTimer:null,playLimit:0,cache:null,priorSheet:1,syncing:false};
   var GIBS='https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/';
